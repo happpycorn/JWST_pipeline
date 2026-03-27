@@ -1,6 +1,6 @@
 from astroquery.mast import Observations
 
-target_name = "NGC 4781"
+target_name = "NGC0685"
 print(f"🔭 正在透過天球座標解析，掃描 {target_name} 的 JWST 觀測資料...")
 
 # 1. 使用 query_object 自動轉換座標，搜索半徑設為 0.05 度

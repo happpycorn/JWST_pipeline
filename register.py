@@ -75,7 +75,7 @@ def align_and_repair_jwst(ref_file, target_files, output_dir):
 # 執行區塊
 # ==========================================
 if __name__ == "__main__":
-    base_dir = Path("/mnt/c/Users/happp/Documents/JWST/NGC4781/I2D")
+    base_dir = Path("/mnt/c/Users/happp/Documents/JWST/NGC0685/I2D")
     output_folder = base_dir / "Siril_Ready"
     
     print(f"🔍 正在掃描 {base_dir.name} 底下的所有成品圖...")
