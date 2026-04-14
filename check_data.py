@@ -1,27 +1,35 @@
 from astroquery.mast import Observations
+from astropy.coordinates import SkyCoord
+import astropy.units as u
 
-target_name = "NGC0685"
+target_name = "SN 2023ixf"
 print(f"🔭 正在透過天球座標解析，掃描 {target_name} 的 JWST 觀測資料...")
 
-# 1. 使用 query_object 自動轉換座標，搜索半徑設為 0.05 度
-obs_table = Observations.query_object(target_name, radius="0.05 deg")
+try:
+    coord = SkyCoord.from_name(target_name)
+except Exception as e:
+    print(f"❌ 名稱解析失敗：{e}")
+    exit()
 
-# 2. 從中只挑出 JWST 的資料
-mask = obs_table['obs_collection'] == 'JWST'
-jwst_obs = obs_table[mask]
+obs_table = Observations.query_criteria(
+    coordinates=coord,
+    radius=0.05 * u.deg,
+    obs_collection="JWST"
+)
 
-if len(jwst_obs) == 0:
-    print("❌ 奇怪，座標範圍內還是找不到 JWST 資料。")
+if len(obs_table) == 0:
+    print("❌ 奇怪，座標範圍內找不到 JWST 資料。")
 else:
-    print(f"✅ 成功找到 {len(jwst_obs)} 筆 JWST 觀測紀錄！\n")
+    print(f"✅ 成功找到 {len(obs_table)} 筆 JWST 觀測紀錄！\n")
     
-    # 3. 把資料庫裡真正存在的儀器與濾鏡組合印出來
     combos = set()
-    for row in jwst_obs:
+    for row in obs_table:
         instrument = row['instrument_name']
         filt = row['filters']
-        combos.add(f"{instrument} + {filt}")
         
+        if instrument and filt: combos.add((instrument, filt))
+            
     print("📊 這個星系目前擁有的儀器與濾鏡組合有：")
-    for combo in sorted(combos):
-        print(f"  - {combo}")
+    
+    for inst, filt in sorted(combos):
+        print(f'{{"target": "{target_name}", "inst": "{inst}", "filt": "{filt}"}},')
