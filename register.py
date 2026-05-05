@@ -1,6 +1,7 @@
 import gc
 import warnings
 import numpy as np
+from pathlib import Path
 from scipy.ndimage import binary_fill_holes
 
 from astropy.io import fits
@@ -9,7 +10,7 @@ from astropy.convolution import Gaussian2DKernel, interpolate_replace_nans
 from reproject import reproject_interp
 from reproject.mosaicking import find_optimal_celestial_wcs
 
-ROOT_DIR = "/mnt/c/Users/happp/Documents/JWST"
+ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 
 def _fixNansAndEdges(aligned_data, footprint, stddev=5):
     footprint_mask = footprint > 0.5
@@ -37,10 +38,15 @@ def _fixNansAndEdges(aligned_data, footprint, stddev=5):
 
 def _createMaxQualityCanvas(fits_files):
     hduls = [fits.open(f) for f in fits_files]
+    sci_hdus = []
+    for h in hduls:
+        if 'SCI' in h: sci_hdus.append(h['SCI'])
+        elif len(h) > 1: sci_hdus.append(h[1])
+        else: sci_hdus.append(h[0])
     
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        synth_wcs, synth_shape = find_optimal_celestial_wcs(hduls)
+        synth_wcs, synth_shape = find_optimal_celestial_wcs(sci_hdus)
         
     print(f"畫布尺寸將會是: {synth_shape[1]} x {synth_shape[0]} 像素")
     

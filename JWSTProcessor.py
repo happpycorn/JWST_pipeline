@@ -3,16 +3,20 @@ import glob
 import logging
 from tqdm import tqdm
 
-from Utilities import destripe_1f_noise
+from Utilities import destripe_1f_noise, split_nircam_image, calc_overlap_diff, solve_global_offsets
 
 from astropy.units import arcmin as u_arcmin
 from astropy.coordinates import SkyCoord
+from astropy.io import fits
 
 import astroquery
 from astroquery.mast import Observations
 
 from jwst.associations.asn_from_list import asn_from_list
 from jwst.pipeline import Detector1Pipeline, Image2Pipeline, Image3Pipeline
+
+from reproject.mosaicking import find_optimal_celestial_wcs, reproject_and_coadd
+from reproject import reproject_interp, reproject_exact
 
 os.environ["OMP_NUM_THREADS"] = "8"
 os.environ["OPENBLAS_NUM_THREADS"] = "8"
@@ -125,6 +129,61 @@ def _processLevel3(dirs, target, tele_filter) -> None:
     pipe3.source_catalog.skip = True    # type: ignore
     pipe3.run(asn_path)                 # type: ignore
 
+def custom_stage3_mosaic(dirs, target, tele_filter):
+    final_output_path = os.path.join(dirs["s3"], f"{target}_{tele_filter}_final_i2d.fits")
+    if os.path.exists(final_output_path): return
+    cal_files = glob.glob(os.path.join(dirs["s2"], "*_cal.fits"))
+    all_slices = []
+    
+    print("1. 讀取與切分影像...")
+    for f in cal_files:
+        all_slices.extend(split_nircam_image(f))
+        
+    print(f"共產生 {len(all_slices)} 個影像切塊。")
+    
+    print("2. 尋找重疊區域並計算差異 (這可能需要一些時間)...")
+    match_records = []
+
+    n_slices = len(all_slices)
+    total_iterations = n_slices * (n_slices - 1) // 2
+    
+    with tqdm(total=total_iterations, desc="計算重疊") as pbar:
+        for i in range(n_slices):
+            for j in range(i + 1, n_slices):
+                diff = calc_overlap_diff(all_slices[i], all_slices[j])
+                
+                if diff is not None:
+                    match_records.append((i, j, diff))
+                    
+                pbar.update(1)
+                
+    print("3. 計算全局亮度偏移量...")
+    offsets = solve_global_offsets(all_slices, match_records)
+    
+    # 套用偏移量，並準備給 reproject_and_coadd 的輸入格式 [(data, wcs), ...]
+    input_data = []
+    for idx, slc in enumerate(all_slices):
+        adjusted_data = slc['data'] - offsets[idx]
+        input_data.append((adjusted_data, slc['wcs']))
+        
+    print("4. 計算最佳 Master WCS...")
+    wcs_out, shape_out = find_optimal_celestial_wcs(input_data)
+    
+    print("5. 執行最終重投影與疊合...")
+    array_final, footprint = reproject_and_coadd(
+        input_data, 
+        wcs_out, 
+        shape_out=shape_out,
+        reproject_function=reproject_exact, # 若求精確可改用 reproject_exact，但非常慢
+        combine_function='mean'              # 或 'median'，中位數更抗雜訊
+    )
+    
+    # 儲存結果
+    final_output_path = os.path.join(dirs["s3"], f"{target}_{tele_filter}_i2d.fits")
+    header = wcs_out.to_header()
+    fits.writeto(final_output_path, array_final, header, overwrite=True)
+    print(f"疊合完成！已儲存至: {final_output_path}")
+
 def runPipeline(
     target, instrument, tele_filter, 
     radius_arcmin=3, proposal_id=None
@@ -145,6 +204,6 @@ def runPipeline(
     with tqdm(total=len(uncal_files), desc=f"⚙️ {tele_filter} 處理中", leave=False) as pbar:
         for f in uncal_files: _processSingleExposure(f, dirs, instrument, pbar)
 
-    _processLevel3(dirs, target, tele_filter)
+    custom_stage3_mosaic(dirs, target, tele_filter)
 
     return True

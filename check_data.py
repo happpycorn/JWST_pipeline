@@ -2,7 +2,7 @@ from astroquery.mast import Observations
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 
-target_name = "SN 2023ixf"
+target_name = "L483"
 print(f"🔭 正在透過天球座標解析，掃描 {target_name} 的 JWST 觀測資料...")
 
 try:
@@ -11,7 +11,7 @@ except Exception as e:
     print(f"❌ 名稱解析失敗：{e}")
     exit()
 
-obs_table = Observations.query_criteria(
+obs_table = Observations.query_criteria( # type: ignore
     coordinates=coord,
     radius=0.05 * u.deg,
     obs_collection="JWST"
@@ -32,4 +32,4 @@ else:
     print("📊 這個星系目前擁有的儀器與濾鏡組合有：")
     
     for inst, filt in sorted(combos):
-        print(f'{{"target": "{target_name}", "inst": "{inst}", "filt": "{filt}"}},')
+        print(f'{{"inst": "{inst}", "filt": "{filt}"}},')

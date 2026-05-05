@@ -2,26 +2,18 @@ from tqdm import tqdm
 from JWSTProcessor import runPipeline
 from register import run_alignment
 
-target = "SN 2023ixf"
+target = "L483"
 
 tasks = [
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F1000W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F1130W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F1280W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F1500W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F1800W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F2100W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F2550W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F560W"},
-    # {"target": "SN 2023ixf", "inst": "MIRI/IMAGE", "filt": "F770W"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F090W"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F115W"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F187N"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F200W"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F300M"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F335M"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F360M"},
-    {"target": "SN 2023ixf", "inst": "NIRCAM/IMAGE", "filt": "F444W"},
+    # {"inst": "NIRCAM/IMAGE", "filt": "F115W"},
+    # {"inst": "NIRCAM/IMAGE", "filt": "F187N"},
+    # {"inst": "NIRCAM/IMAGE", "filt": "F200W"},
+    # {"inst": "NIRCAM/IMAGE", "filt": "F335M"},
+    # {"inst": "NIRCAM/IMAGE", "filt": "F444W"},
+    # {"inst": "NIRCAM/IMAGE", "filt": "F444W;F470N"},
+    # {"inst": "MIRI/IMAGE", "filt": "F1000W"},
+    # {"inst": "MIRI/IMAGE", "filt": "F560W"},
+    # {"inst": "MIRI/IMAGE", "filt": "F770W"},
 ]
 
 print("🚀 啟動 JWST 批次管線...")
