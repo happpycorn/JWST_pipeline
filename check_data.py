@@ -2,7 +2,7 @@ from astroquery.mast import Observations
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 
-target_name = "L483"
+target_name = "SN-2024ggi"
 print(f"🔭 正在透過天球座標解析，掃描 {target_name} 的 JWST 觀測資料...")
 
 try:

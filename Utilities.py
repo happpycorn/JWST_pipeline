@@ -1,4 +1,5 @@
 import warnings
+from astropy import wcs
 import numpy as np
 from astropy.io import fits
 from astropy.stats import mad_std
@@ -7,6 +8,7 @@ import os
 from reproject import reproject_interp
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import lsqr
+from jwst import datamodels
 
 def _remove_1f_noise_from_array(sci_data, num_amps=1):
     with warnings.catch_warnings():
@@ -51,6 +53,94 @@ def destripe_1f_noise(fits_path):
         
     return fits_path
 
+def read_and_mask_image(fits_path):
+    """
+    通用影像讀取函數 (支援真實 GWCS 讀取)
+    """
+    # 捨棄 fits.open，改用官方的 datamodels 來開啟檔案
+    with datamodels.open(fits_path) as model:
+        # 【關鍵！】這行會把包含複雜非線性畸變與 TweakReg 校正的真實 WCS 抽出來
+        real_gwcs = model.meta.wcs 
+        
+        data = model.data.copy()
+        instrument = model.meta.instrument.name.strip().upper()
+        
+        slices = []
+        
+        if instrument == 'NIRCAM':
+            width = data.shape[1] // 4 
+            for i in range(4):
+                x_start = i * width
+                x_end = (i + 1) * width
+                
+                slices.append({
+                    'file': os.path.basename(fits_path),
+                    'amp_idx': i,
+                    'data': data[:, x_start:x_end],
+                    'wcs': wcs[:, x_start:x_end] 
+                })
+        else:
+            # MIRI 整張圖直接回傳
+            slices.append({
+                'file': os.path.basename(fits_path),
+                'amp_idx': 0,
+                'data': data,
+                'wcs': real_gwcs  # 把真實的 GWCS 傳給後面的 reproject
+            })
+            
+    return slices
+
+# def read_and_mask_image(fits_path):
+#     """
+#     通用影像讀取與 Mask 函數：
+#     1. 讀取並套用 DQ 遮罩（過濾宇宙射線）
+#     2. 自動判斷儀器，NIRCam 切 4 塊，MIRI/其他則不切分
+#     """
+#     hdul = fits.open(fits_path)
+#     data = hdul['SCI'].data.copy() # type: ignore
+#     header = hdul['SCI'].header # type: ignore
+#     wcs = WCS(header)
+    
+#     # 讀取儀器名稱
+#     instrument = hdul[0].header.get('INSTRUME', '').strip().upper() # type: ignore
+    
+#     # 處理宇宙射線遮罩 (Bit 4 = 16)
+#     if 'DQ' in hdul:
+#         dq_data = hdul['DQ'].data # type: ignore
+#         outlier_mask = (dq_data & 16) != 0
+#         data[outlier_mask] = np.nan
+        
+#         num_flagged = np.sum(outlier_mask)
+#         if num_flagged > 0:
+#             print(f"  [DQ Mask] {os.path.basename(fits_path)} 已過濾 {num_flagged} 個壞點")
+            
+#     slices = []
+    
+#     # 根據儀器決定是否切分
+#     if instrument == 'NIRCAM':
+#         width = data.shape[1] // 4 
+#         for i in range(4):
+#             x_start = i * width
+#             x_end = (i + 1) * width
+            
+#             slices.append({
+#                 'file': os.path.basename(fits_path),
+#                 'amp_idx': i,
+#                 'data': data[:, x_start:x_end],
+#                 'wcs': wcs[:, x_start:x_end]
+#             })
+#     else:
+#         # MIRI 或是其他儀器，直接把整張圖當作一個 Slice
+#         slices.append({
+#             'file': os.path.basename(fits_path),
+#             'amp_idx': 0,
+#             'data': data,
+#             'wcs': wcs
+#         })
+        
+#     hdul.close()
+#     return slices
+
 def split_nircam_image(fits_path):
     """將 NIRCam 影像垂直切成 4 份，並返回帶有更新 WCS 的物件列表"""
     hdul = fits.open(fits_path)
@@ -82,26 +172,47 @@ def split_nircam_image(fits_path):
     hdul.close()
     return slices
 
+def _get_footprint(wcs_obj, shape):
+    """
+    通用 Footprint 計算器：
+    相容傳統 Astropy WCS 與 JWST GWCS 的邊界座標計算。
+    """
+    ny, nx = shape
+    
+    # 如果是傳統 Astropy WCS，直接用內建方法
+    if hasattr(wcs_obj, 'calc_footprint'):
+        return wcs_obj.calc_footprint(axes=shape)
+    
+    # 如果是 JWST 的 GWCS，手動計算四個角落 (X, Y 順序)
+    corners_x = [0, nx - 1, nx - 1, 0]
+    corners_y = [0, 0, ny - 1, ny - 1]
+    
+    # GWCS 可以像函數一樣直接呼叫來轉換座標
+    ra, dec = wcs_obj(corners_x, corners_y)
+    
+    # 組合成與 calc_footprint 相同的格式: [[ra1, dec1], [ra2, dec2], ...]
+    return np.column_stack((ra, dec))
+
+
 def calc_overlap_diff(slice_A, slice_B):
     """計算 B 相對於 A 的平均亮度差異 (B - A)"""
-    # 將 B 投影到 A 的 WCS 和形狀上
-    coord_A = slice_A['wcs'].calc_footprint(axes=slice_A['data'].shape)
-    coord_B = slice_B['wcs'].calc_footprint(axes=slice_B['data'].shape)
     
-    # 取得 RA (經度) 與 Dec (緯度) 的極值
+    # 🌟 修改這兩行，改用我們新寫的通用函數
+    coord_A = _get_footprint(slice_A['wcs'], slice_A['data'].shape)
+    coord_B = _get_footprint(slice_B['wcs'], slice_B['data'].shape)
+    
+    # --- 下面的程式碼保持完全不變 ---
     min_ra_A, max_ra_A = np.min(coord_A[:, 0]), np.max(coord_A[:, 0])
     min_dec_A, max_dec_A = np.min(coord_A[:, 1]), np.max(coord_A[:, 1])
     
     min_ra_B, max_ra_B = np.min(coord_B[:, 0]), np.max(coord_B[:, 0])
     min_dec_B, max_dec_B = np.min(coord_B[:, 1]), np.max(coord_B[:, 1])
     
-    # 判斷兩個矩形邊界框是否有重疊
     overlap_ra = (min_ra_A <= max_ra_B) and (max_ra_A >= min_ra_B)
     overlap_dec = (min_dec_A <= max_dec_B) and (max_dec_A >= min_dec_B)
     
-    # 如果 RA 或 Dec 其中一個沒有重疊，代表兩張圖在天上根本碰不到
     if not (overlap_ra and overlap_dec):
-        return None  # 直接退出，省下幾十秒的重投影時間！
+        return None 
     
     array_B_projected, _ = reproject_interp(
         (slice_B['data'], slice_B['wcs']), 
@@ -109,13 +220,11 @@ def calc_overlap_diff(slice_A, slice_B):
         shape_out=slice_A['data'].shape
     )
     
-    # 找出兩者都有有效數值（非 NaN）的重疊區域
     overlap_mask = ~np.isnan(slice_A['data']) & ~np.isnan(array_B_projected)
     
-    if np.sum(overlap_mask) < 100: # 重疊像素太少則忽略
+    if np.sum(overlap_mask) < 100: 
         return None 
         
-    # 計算重疊區域的亮度差中位數 (使用中位數可排除宇宙射線或星體影響)
     diff = np.nanmedian(array_B_projected[overlap_mask] - slice_A['data'][overlap_mask])
     return diff
 
