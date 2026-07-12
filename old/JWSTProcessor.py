@@ -6,7 +6,7 @@ import numpy as np
 from tqdm import tqdm
 from yaml import warnings
 
-from Utilities import destripe_1f_noise, split_nircam_image, calc_overlap_diff, solve_global_offsets, read_and_mask_image
+from old.Utilities import destripe_1f_noise, split_nircam_image, calc_overlap_diff, solve_global_offsets, read_and_mask_image
 
 from astropy.units import arcmin as u_arcmin
 from astropy.coordinates import SkyCoord

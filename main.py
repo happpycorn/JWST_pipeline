@@ -1,0 +1,70 @@
+import os
+import json
+from pathlib import Path
+
+# 引入我們寫好的核心模組
+from core.downloader import download_uncal_data
+from core.pipeline12 import run_stages_1_and_2
+from core.mosaic import run_stage_3
+
+def load_tasks(json_path="pipeline_tasks.json"):
+    if not os.path.exists(json_path):
+        print(f"❌ 找不到 {json_path}！請先執行 `python scout.py --target 你的天體`")
+        return None
+        
+    with open(json_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+def run_main():
+    print("🚀 啟動 JWST 企業級管線...")
+    
+    # 1. 讀取作戰清單
+    data = load_tasks()
+    if not data: return
+    
+    target = data.get("target")
+    tasks = data.get("tasks", [])
+    
+    # 過濾出 enabled 為 True 的任務
+    active_tasks = [t for t in tasks if t.get("enabled") is True]
+    
+    if not active_tasks:
+        print("💨 所有任務皆為 disabled，無需執行。")
+        return
+        
+    print(f"🎯 目標天體: {target}")
+    print(f"📋 共攔截到 {len(tasks)} 筆任務，其中 {len(active_tasks)} 筆已啟用等待執行。\n")
+    print("="*50)
+
+    # 2. 依照任務清單調度各個模組
+    for idx, task in enumerate(active_tasks):
+        prop_id = task['proposal_id']
+        inst = task['instrument']
+        filt = task['filter']
+        
+        print(f"▶️ [任務 {idx+1}/{len(active_tasks)}] 開始處理 {filt} ({inst} / Prop: {prop_id})")
+        
+        # 步驟 A: 強韌下載 (自帶斷點續傳與重試)
+        uncal_files = download_uncal_data(target, task)
+        
+        if not uncal_files:
+            print(f"⏭️ 缺少檔案，跳過此任務。\n")
+            continue
+            
+        # 步驟 B: Stage 1 & 2 (包含高階 Background2D 1/f 去雜訊)
+        run_stages_1_and_2(target, task, uncal_files)
+        
+        # 步驟 C: 客製化 Stage 3 (TweakReg 寬容對齊 + 中位數畫布疊合)
+        run_stage_3(target, task)
+        
+        print(f"✅ 波段 {filt} 處理完成。\n")
+
+    from core.alignment import run_alignment
+    print("\n" + "="*50)
+    print("🌐 進入最終階段：跨波段 WCS 全局對齊")
+    run_alignment(target)
+    
+    print("🎉 所有管線任務調度完畢！")
+
+if __name__ == "__main__":
+    run_main()

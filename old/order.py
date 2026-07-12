@@ -1,6 +1,6 @@
 from tqdm import tqdm
-from JWSTProcessor import runPipeline
-from register import run_alignment
+from old.JWSTProcessor import runPipeline
+from old.register import run_alignment
 
 target = "SN2024ggi"
 

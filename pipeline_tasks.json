@@ -1,0 +1,126 @@
+{
+    "target": "LMC N159S",
+    "generated_by": "JWST Scout Phase",
+    "tasks": [
+        {
+            "proposal_id": "5114",
+            "instrument": "MIRI/IMAGE",
+            "filter": "F1000W",
+            "num_exposures": 1,
+            "total_exptime_sec": 799.2,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "MIRI/IMAGE",
+            "filter": "F1280W",
+            "num_exposures": 1,
+            "total_exptime_sec": 621.6,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "MIRI/IMAGE",
+            "filter": "F1500W",
+            "num_exposures": 1,
+            "total_exptime_sec": 710.4,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "MIRI/IMAGE",
+            "filter": "F2100W",
+            "num_exposures": 1,
+            "total_exptime_sec": 1132.2,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "MIRI/IMAGE",
+            "filter": "F770W",
+            "num_exposures": 1,
+            "total_exptime_sec": 621.6,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F115W",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F140M",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F187N",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F210M",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F212N",
+            "num_exposures": 2,
+            "total_exptime_sec": 3607.5,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F300M",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F335M",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F360M",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F444W;F470N",
+            "num_exposures": 2,
+            "total_exptime_sec": 3607.5,
+            "enabled": false
+        },
+        {
+            "proposal_id": "5114",
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F460M",
+            "num_exposures": 2,
+            "total_exptime_sec": 3006.3,
+            "enabled": true
+        }
+    ]
+}
