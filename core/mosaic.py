@@ -5,15 +5,19 @@ import numpy as np
 from pathlib import Path
 from tqdm import tqdm
 from astropy.io import fits
+from astropy.stats import sigma_clip, mad_std
 
 from jwst.associations.asn_from_list import asn_from_list
 from jwst.pipeline import Image3Pipeline
+from scipy.ndimage import distance_transform_edt
 from jwst import datamodels
 
 from reproject import reproject_interp
 from reproject.mosaicking import find_optimal_celestial_wcs
 
 import logging
+
+from core.graph_bg_matcher import equalize_backgrounds
 logging.getLogger("stpipe").setLevel(logging.ERROR)
 
 try:
@@ -51,62 +55,106 @@ def _run_forgiving_tweakreg(asn_path: str, output_dir: str):
     
     pipe3.run(asn_path) # type: ignore
 
-def _custom_median_coadd(tweakreg_files: list, output_path: str):
+def _custom_median_coadd(tweakreg_files: list, output_path: str, s3_dir: Path):
     """
-    自定義疊合引擎：讀取真實 GWCS，投影至共同畫布，並進行中位數壓平疊合。
+    💎 終極疊合引擎：圖論亮度統一 + 距離羽化權重 + 分塊 Sigma-Clip 疊合
     """
     if not tweakreg_files:
         print("    ❌ 找不到 _tweakreg.fits 檔案，疊合中止。")
         return
 
     print(f"    🗺️ 正在計算 {len(tweakreg_files)} 張影像的最佳 Master WCS 畫布...")
-    input_data = []
     
-    # 1. 使用 jwst.datamodels 讀取真實的非線性 WCS (GWCS)
-    for f in tweakreg_files:
-        with datamodels.open(f) as model:
-            # JWST 的真實 WCS 藏在 meta.wcs 裡
-            data = model.data.copy()
-            gwcs = model.meta.wcs
-            input_data.append((data, gwcs))
-
-    # 2. 計算全局畫布
+    # 1. 圖論背景拉平
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        input_data = equalize_backgrounds(tweakreg_files)
         wcs_out, shape_out = find_optimal_celestial_wcs(input_data)
     
     print(f"    📏 畫布尺寸: {shape_out[1]} x {shape_out[0]} 像素")
-    print("    ✨ 執行無損投影與中位數疊合...")
+    print("    ✨ 執行無損投影與羽化權重計算...")
 
-    reprojected_cubes = []
+    reprojected_data_cube = []
+    reprojected_weight_cube = []
     
-    # 3. 暴力投影：將每一張圖拉伸、旋轉到 Master 畫布上
-    for data, wcs_slice in tqdm(input_data, desc="    [投影進度]", leave=False):
+    # 🌟 設定邊緣羽化的漸層寬度 (單位: 像素)
+    FEATHER_PIXELS = 15.0 
+
+    # 2. 雙重投影：Data 與 Weight
+    for data, wcs_slice in tqdm(input_data, desc="    [投影與羽化]", leave=False):
+        # 計算有效像素的邊緣距離
+        valid_mask = ~np.isnan(data) & (data != 0)
+        dist_map = distance_transform_edt(valid_mask)
+        
+        # 轉換為 0.0 ~ 1.0 的漸層權重圖
+        weight_map = np.clip(dist_map / FEATHER_PIXELS, 0.0, 1.0) # type: ignore
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            projected_data, _ = reproject_interp(
-                (data, wcs_slice), 
-                wcs_out, 
-                shape_out=shape_out
-            )
-        reprojected_cubes.append(projected_data)
+            # 同步投影
+            proj_data, _ = reproject_interp((data, wcs_slice), wcs_out, shape_out=shape_out)
+            proj_weight, _ = reproject_interp((weight_map, wcs_slice), wcs_out, shape_out=shape_out)
+            
+        reprojected_data_cube.append(proj_data)
+        reprojected_weight_cube.append(proj_weight)
 
-    # 4. 中位數壓平 (Median Combine)
-    stacked_cube = np.array(reprojected_cubes)
+    stacked_data = np.array(reprojected_data_cube)
+    stacked_weight = np.array(reprojected_weight_cube)
+
+    # 釋放記憶體
+    del reprojected_data_cube
+    del reprojected_weight_cube
+
+    print("    ✨ 執行加權 Kappa-Sigma 疊合...")
+    
+    ny, nx = shape_out
+    array_final = np.full((ny, nx), np.nan, dtype=np.float32)
+    
+    # 🌟 3. 分塊處理 (Chunking) 以顯示進度條並節省記憶體
+    chunk_size = 100  # 每次處理 100 行
     
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
-        # 沿著 Z 軸取中位數，完美消滅極亮宇宙射線與飛機軌跡
-        array_final = np.nanmedian(stacked_cube, axis=0)
+        
+        for y_start in tqdm(range(0, ny, chunk_size), desc="    [疊圖進度]"):
+            y_end = min(y_start + chunk_size, ny)
+            
+            # 擷取目前的 Chunk (形狀: 96, chunk_size, nx)
+            data_chunk = stacked_data[:, y_start:y_end, :]
+            weight_chunk = stacked_weight[:, y_start:y_end, :]
+            
+            # 沿 Z 軸尋找並剔除極端值
+            clipped_data = sigma_clip(
+                data_chunk, sigma=3.0, maxiters=3, axis=0, masked=True, stdfunc=mad_std,
+            )
+            
+            if isinstance(clipped_data, tuple):
+                clipped_data = clipped_data[0]
+                
+            # 建立有效像素遮罩 (未被剔除 且 不是 NaN 的像素)
+            valid_mask = ~clipped_data.mask & ~np.isnan(data_chunk) # type: ignore
+            
+            # 🌟 4. 加權平均 (Weighted Average)
+            weighted_sum = np.nansum(data_chunk * weight_chunk * valid_mask, axis=0)
+            sum_of_weights = np.nansum(weight_chunk * valid_mask, axis=0)
+            
+            # 避免除以 0 的錯誤
+            valid_pixels = sum_of_weights > 0
+            
+            chunk_result = np.full((y_end - y_start, nx), np.nan)
+            chunk_result[valid_pixels] = weighted_sum[valid_pixels] / sum_of_weights[valid_pixels]
+            
+            # 填入最終畫布
+            array_final[y_start:y_end, :] = chunk_result
 
-    # 重建有效訊號遮罩 (把全空的區域設回 NaN，讓邊界乾淨)
-    footprint_final = np.sum(~np.isnan(stacked_cube), axis=0) > 0
+    # 重建最終的 Footprint 讓邊界乾淨
+    footprint_final = np.sum(~np.isnan(stacked_data), axis=0) > 0
     array_final[~footprint_final] = np.nan
 
     # 5. 儲存結果
     header_out = wcs_out.to_header()
     fits.writeto(output_path, array_final, header_out, overwrite=True)
-    print(f"    💾 高品質疊合影像已儲存至: {Path(output_path).name}")
+    print(f"    💾 高品質加權疊合影像已儲存至: {Path(output_path).name}")
 
 
 def run_stage_3(target: str, task: dict):
@@ -147,4 +195,4 @@ def run_stage_3(target: str, task: dict):
     
     # 3. 執行疊合
     tweakreg_files = glob.glob(str(s3_dir / "*_tweakreg.fits"))
-    _custom_median_coadd(tweakreg_files, final_output_path)
+    _custom_median_coadd(tweakreg_files, final_output_path, s3_dir)
