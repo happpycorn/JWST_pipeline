@@ -15,26 +15,39 @@ except ImportError:
     print("⚠️ 找不到 config.py，將使用預設搜尋半徑 3 角分。")
     DEFAULT_SEARCH_RADIUS_ARCMIN = 3
 
-def scout_target(target_name: str, radius_arcmin: float = DEFAULT_SEARCH_RADIUS_ARCMIN):
-    print(f"📡 正在解析天體座標: {target_name} ...")
-    try:
-        coord = SkyCoord.from_name(target_name)
-    except Exception as e:
-        print(f"❌ 名稱解析失敗，找不到 {target_name} 的座標：{e}")
+def scout_target(target_name: str = None, radius_arcmin: float = DEFAULT_SEARCH_RADIUS_ARCMIN, proposal_id: str = None):
+    if not target_name and not proposal_id:
+        print("❌ 請至少提供 --target 或 --proposal 其中一項。")
         return
 
-    print(f"🔭 正在向 MAST 伺服器查詢 JWST 觀測紀錄 (半徑 {radius_arcmin} 角分) ...")
+    query_params = {"obs_collection": "JWST"}
+    ra_deg, dec_deg, search_radius = None, None, None
 
-    query_params = {
-        "coordinates": coord,
-        "radius": radius_arcmin * u_arcmin,
-        "obs_collection": "JWST"
-    }
+    if target_name:
+        print(f"📡 正在解析天體座標: {target_name} ...")
+        try:
+            coord = SkyCoord.from_name(target_name)
+        except Exception as e:
+            print(f"❌ 名稱解析失敗，找不到 {target_name} 的座標：{e}")
+            return
+        ra_deg, dec_deg, search_radius = coord.ra.deg, coord.dec.deg, radius_arcmin
+        query_params["coordinates"] = coord
+        query_params["radius"] = radius_arcmin * u_arcmin
+
+    if proposal_id:
+        query_params["proposal_id"] = str(proposal_id)
+
+    if target_name and proposal_id:
+        print(f"🔭 正在向 MAST 伺服器查詢 JWST 觀測紀錄 (半徑 {radius_arcmin} 角分, Proposal {proposal_id}) ...")
+    elif proposal_id:
+        print(f"🔭 名稱解析已略過，直接依 Proposal {proposal_id} 向 MAST 伺服器查詢 JWST 觀測紀錄 ...")
+    else:
+        print(f"🔭 正在向 MAST 伺服器查詢 JWST 觀測紀錄 (半徑 {radius_arcmin} 角分) ...")
 
     obs_table = Observations.query_criteria(**query_params) # type: ignore
     
     if len(obs_table) == 0:
-        print(f"座標範圍內找不到任何 JWST 資料。")
+        print(f"查無符合條件的 JWST 資料。")
         return
 
     print(f"✅ 找到 {len(obs_table)} 筆原始觀測紀錄，正在進行分群彙整...")
@@ -69,7 +82,12 @@ def scout_target(target_name: str, radius_arcmin: float = DEFAULT_SEARCH_RADIUS_
         })
 
     output_data = {
-        "target": target_name,
+        "target": target_name or f"Proposal {proposal_id}",
+        # 把 scout 階段實際用來查詢的座標/半徑存下來，讓 downloader 直接沿用，
+        # 不再自己重新解析名字、也不會用到跟這裡不一致的搜尋半徑。
+        "ra": ra_deg,
+        "dec": dec_deg,
+        "search_radius_arcmin": search_radius,
         "generated_by": "JWST Scout Phase",
         "tasks": task_list
     }
@@ -86,20 +104,31 @@ def scout_target(target_name: str, radius_arcmin: float = DEFAULT_SEARCH_RADIUS_
 
 if __name__ == "__main__":
     # example: python scout.py --target SN2024ggi
+    # example: python scout.py --proposal 5114                      (略過名稱解析，直接查計畫編號)
+    # example: python scout.py --target "LHA 120-N 159" --proposal 5114  (座標 + 計畫編號雙重過濾)
     parser = argparse.ArgumentParser(description="JWST 觀測資料偵察兵 (Scout Phase)")
     parser.add_argument(
-        "--target", 
-        type=str, 
-        required=True, 
-        help="目標天體名稱 (例如: SN2024ggi)"
+        "--target",
+        type=str,
+        default=None,
+        help="目標天體名稱 (例如: SN2024ggi)，用於座標解析與範圍搜尋"
     )
     parser.add_argument(
-        "--radius", 
-        type=float, 
-        default=DEFAULT_SEARCH_RADIUS_ARCMIN, 
-        help="搜尋半徑 (角分)"
+        "--proposal",
+        type=str,
+        default=None,
+        help="JWST 計畫編號 (例如: 5114)，可略過名稱解析直接查詢，避免天體名稱歧義"
     )
-    
+    parser.add_argument(
+        "--radius",
+        type=float,
+        default=DEFAULT_SEARCH_RADIUS_ARCMIN,
+        help="搜尋半徑 (角分)，僅在有提供 --target 時生效"
+    )
+
     args = parser.parse_args()
-    
-    scout_target(args.target, args.radius)
+
+    if not args.target and not args.proposal:
+        parser.error("請至少提供 --target 或 --proposal 其中一項。")
+
+    scout_target(args.target, args.radius, args.proposal)

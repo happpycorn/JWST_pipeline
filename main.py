@@ -24,6 +24,14 @@ def run_main():
     
     target = data.get("target")
     tasks = data.get("tasks", [])
+    # scout 階段實際用來查詢的座標/半徑。若 pipeline_tasks.json 是舊格式 (沒有這些
+    # 欄位)，search 設為 None，讓 downloader 退回自行解析 target 名稱的舊行為；
+    # 新格式底下 ra/dec 為 None 則代表當初是純 proposal_id 查詢，不加座標條件。
+    search = {
+        "ra": data.get("ra"),
+        "dec": data.get("dec"),
+        "search_radius_arcmin": data.get("search_radius_arcmin"),
+    } if "ra" in data else None
     
     # 過濾出 enabled 為 True 的任務
     active_tasks = [t for t in tasks if t.get("enabled") is True]
@@ -45,7 +53,7 @@ def run_main():
         print(f"▶️ [任務 {idx+1}/{len(active_tasks)}] 開始處理 {filt} ({inst} / Prop: {prop_id})")
         
         # 步驟 A: 強韌下載 (自帶斷點續傳與重試)
-        uncal_files = download_uncal_data(target, task)
+        uncal_files = download_uncal_data(target, task, search)
         
         if not uncal_files:
             print(f"⏭️ 缺少檔案，跳過此任務。\n")
