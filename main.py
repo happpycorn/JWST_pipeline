@@ -2,6 +2,11 @@ import os
 import json
 from pathlib import Path
 
+# ⚠️ config 必須在任何 core.* 之前 import：它會設定 CRDS_PATH / CRDS_SERVER_URL，
+# 而 core 底下的模組一 import 就會把 jwst (連帶 crds) 拉進來，crds 是在 import
+# 當下就讀走環境變數的，順序顛倒的話設定不會生效。
+import config  # noqa: F401
+
 # 引入我們寫好的核心模組
 from core.downloader import download_uncal_data
 from core.pipeline12 import run_stages_1_and_2

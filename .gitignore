@@ -3,3 +3,5 @@ __pycache__/*
 jwst_env/*
 
 pipeline_tasks.json
+# 專案根目錄下的暫時日誌 (例如 pause_watcher.log)
+*.log
