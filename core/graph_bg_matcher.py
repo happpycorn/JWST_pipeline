@@ -1,5 +1,8 @@
 import os
+import json
+import hashlib
 import warnings
+from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 from astropy.io import fits
@@ -8,6 +11,18 @@ from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import lsqr
 from reproject import reproject_interp
 from jwst import datamodels
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+try: from config import PIPELINE_MAX_WORKERS, BG_MATCH_K_NEIGHBORS
+except ImportError:
+    PIPELINE_MAX_WORKERS = 3
+    BG_MATCH_K_NEIGHBORS = 20
+
+# 模組層級全域變數：在 Linux 的 fork 模式下，ProcessPoolExecutor 產生 worker
+# process 時會直接複製 (copy-on-write) 目前的記憶體狀態，讓 worker 免費拿到
+# 這份資料，不需要每個 worker、每個任務都重新 pickle 一份完整的影像陣列
+# (那樣記憶體會在短時間內被乘上好幾倍，這台機器只有 11GB RAM 撐不住)。
+_shared_slices = None
 
 def _get_footprint(wcs_obj, shape):
     """計算 WCS 的邊界天空座標（相容 GWCS 與傳統 WCS）"""
@@ -20,23 +35,98 @@ def _get_footprint(wcs_obj, shape):
     ra, dec = wcs_obj(corners_x, corners_y)
     return np.column_stack((ra, dec))
 
+def _bbox_overlap_area(footprint_A, footprint_B):
+    """
+    粗估兩個切片 bounding box 的重疊「面積」，用來排序候選配對的優先順序。
+    NIRCam 切成 4 個 amp 之後每片都是細長條，中心點距離對細長形狀來說是失真的
+    「最近」指標 (同一張曝光切出來的相鄰 amp 中心點很近但完全不重疊；沿長邊
+    方向 dither 開的兩片中心點可能不近但重疊面積其實很大)。直接比較 bounding
+    box 交集面積不受形狀影響，兩者都測得準。
+    """
+    min_ra_A, max_ra_A, min_dec_A, max_dec_A = footprint_A
+    min_ra_B, max_ra_B, min_dec_B, max_dec_B = footprint_B
+    ra_overlap = min(max_ra_A, max_ra_B) - max(min_ra_A, min_ra_B)
+    dec_overlap = min(max_dec_A, max_dec_B) - max(min_dec_A, min_dec_B)
+    if ra_overlap <= 0 or dec_overlap <= 0:
+        return 0.0
+    return ra_overlap * dec_overlap
+
+
+class _UnionFind:
+    """輕量 Union-Find，只用來檢查/修補配對圖的連通性"""
+    def __init__(self, n):
+        self.parent = list(range(n))
+
+    def find(self, x):
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return False
+        self.parent[ra] = rb
+        return True
+
+
+def _select_matching_edges(n_slices, footprints, k_neighbors):
+    """
+    從所有幾何上真的可能重疊的配對裡，挑出真正要送去做 reproject_interp 比對
+    的邊，取代原本「兩兩全配對」的 O(n^2)：
+
+    1. 先算出所有 bounding box 真的有交集的配對，順便算交集面積 (純算術，
+       不含 reproject_interp，即使 n 很大也很快)。
+    2. 每個節點只留「交集面積最大」的前 k_neighbors 個鄰居 —— 面積大代表
+       重疊像素多，估出來的背景差值本來就比較穩，優先保留這些。
+    3. 用類似 Kruskal 的做法檢查整個圖是否連通：按面積由大到小掃過全部候選
+       配對，只要能連接兩個原本不連通的節點就加進來。這保證了就算 K 選得
+       比較小、把某個節點的所有 top-K 鄰居都切在同一群裡，也不會出現跟其他
+       部分完全沒有背景約束的孤島 (那樣拼接處會出現明顯的亮度斷層)。
+    """
+    all_candidates = []  # (area, i, j)
+    for i in range(n_slices):
+        for j in range(i + 1, n_slices):
+            area = _bbox_overlap_area(footprints[i], footprints[j])
+            if area > 0:
+                all_candidates.append((area, i, j))
+
+    per_node = [[] for _ in range(n_slices)]
+    for area, i, j in all_candidates:
+        per_node[i].append((area, j))
+        per_node[j].append((area, i))
+
+    uf = _UnionFind(n_slices)
+    selected = set()
+    for i in range(n_slices):
+        neighbors = sorted(per_node[i], key=lambda x: -x[0])[:k_neighbors]
+        for area, j in neighbors:
+            pair = (min(i, j), max(i, j))
+            if pair not in selected:
+                selected.add(pair)
+                uf.union(i, j)
+
+    # 連通性修補：按面積由大到小補邊，只補「真的能連接兩個不同群」的邊
+    n_bridge = 0
+    for area, i, j in sorted(all_candidates, key=lambda x: -x[0]):
+        if uf.find(i) != uf.find(j):
+            uf.union(i, j)
+            pair = (min(i, j), max(i, j))
+            if pair not in selected:
+                selected.add(pair)
+                n_bridge += 1
+
+    return selected, len(all_candidates), n_bridge
+
+
 def _calc_overlap_diff(slice_A, slice_B):
-    """計算切片 B 相對於 A 的純背景亮度差異 (B - A)"""
-    coord_A = _get_footprint(slice_A['wcs'], slice_A['data'].shape)
-    coord_B = _get_footprint(slice_B['wcs'], slice_B['data'].shape)
-    
-    min_ra_A, max_ra_A = np.min(coord_A[:, 0]), np.max(coord_A[:, 0])
-    min_dec_A, max_dec_A = np.min(coord_A[:, 1]), np.max(coord_A[:, 1])
-    
-    min_ra_B, max_ra_B = np.min(coord_B[:, 0]), np.max(coord_B[:, 0])
-    min_dec_B, max_dec_B = np.min(coord_B[:, 1]), np.max(coord_B[:, 1])
-    
-    overlap_ra = (min_ra_A <= max_ra_B) and (max_ra_A >= min_ra_B)
-    overlap_dec = (min_dec_A <= max_dec_B) and (max_dec_A >= min_dec_B)
-    
-    if not (overlap_ra and overlap_dec):
-        return None 
-    
+    """
+    計算切片 B 相對於 A 的純背景亮度差異 (B - A)。
+    呼叫這個函式前，外層應該已經用預先算好的 bounding box 篩過一輪，
+    這裡就不重複算 footprint 了 (footprint 只需要每張圖算一次，見
+    equalize_backgrounds 裡的快取)。
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         array_B_projected, _ = reproject_interp(
@@ -56,6 +146,100 @@ def _calc_overlap_diff(slice_A, slice_B):
     clipped_diff = sigma_clip(diff_arr, sigma=3.0, maxiters=3, masked=False)
     
     return float(np.nanmedian(clipped_diff)) # type: ignore
+
+def _offsets_cache_path_for(tweakreg_files: list):
+    """
+    最終解出來的 offset 快取，跟中斷檢查點放在同一個目錄下。
+
+    🌟 檔名帶上「這批檔案清單」的雜湊：同一個 Stage 3 目錄有可能被不同批次跑到
+    (例如只抓其中幾十張出來做驗證)，如果所有批次共用同一個快取檔名，後跑的小批
+    次會把先前那份完整批次的快取整個蓋掉。快取內容本身有檔案清單檢查、不會被誤
+    用算錯，但代價是下次跑完整批得從頭重算幾千組配對 (768 張是 8385 組，實測要
+    一個多小時)。加上雜湊之後各批次各有各的快取，互不干擾。
+
+    注意：配對檢查點 (_bg_match_checkpoint.jsonl) 刻意不做這件事 —— 它存的是
+    「第 i 張跟第 j 張之間的背景落差」，這個值跟同批還有哪些檔案無關，所以不同
+    批次之間本來就可以互相沿用，共享一份反而省時間。
+    """
+    if not tweakreg_files:
+        return None
+    names = sorted(os.path.basename(f) for f in tweakreg_files)
+    key = hashlib.sha1("\n".join(names).encode()).hexdigest()[:12]
+    return Path(tweakreg_files[0]).parent / f"_bg_offsets_cache_{key}.json"
+
+
+def _load_offsets_cache(cache_path, expected_filenames):
+    """
+    讀取上次已經成功解完的背景 offset。只有在檔案清單 (檔名集合) 跟這次要
+    處理的完全一致時才採用——這樣即使 Stage 3 在配對算完「之後」的其他步驟
+    (例如疊合時) 才失敗，重跑也不用把整個配對+求解再花一次時間重來一遍。
+    """
+    if cache_path is None or not cache_path.exists():
+        return None
+    try:
+        with open(cache_path, 'r') as f:
+            data = json.load(f)
+        if sorted(data.get('files', [])) != sorted(expected_filenames):
+            return None  # 檔案清單對不上 (不同批次/濾鏡)，這份快取不適用
+        return data['offsets']
+    except Exception:
+        return None
+
+
+def _save_offsets_cache(cache_path, filenames, offsets):
+    if cache_path is None:
+        return
+    data = {'files': filenames, 'offsets': {fn: float(o) for fn, o in zip(filenames, offsets)}}
+    with open(cache_path, 'w') as f:
+        json.dump(data, f)
+
+
+def _checkpoint_path_for(tweakreg_files: list):
+    """檢查點檔案跟著這批 _tweakreg.fits 放在同一個 Stage 3 目錄下。"""
+    if not tweakreg_files:
+        return None
+    return Path(tweakreg_files[0]).parent / "_bg_match_checkpoint.jsonl"
+
+
+def _load_checkpoint(checkpoint_path):
+    """
+    讀取上次中斷前已經算完的配對結果。用「檔名」而不是數字 index 當 key —
+    重跑時 glob 回來的檔案順序不保證跟上次一樣，用 index 對會兜錯，用檔名
+    才能正確接續。逐行 JSON (JSONL) 格式，就算寫到一半被中斷，前面已經
+    寫完的完整行還是讀得回來，不會整份檢查點作廢。
+    """
+    done = {}
+    if checkpoint_path is None or not checkpoint_path.exists():
+        return done
+    with open(checkpoint_path, 'r') as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                done[(rec['i'], rec['j'])] = rec['diff']
+            except Exception:
+                continue  # 忽略寫到一半被中斷的壞行
+    return done
+
+
+def _append_checkpoint(checkpoint_path, fname_i, fname_j, diff):
+    if checkpoint_path is None:
+        return
+    with open(checkpoint_path, 'a') as f:
+        f.write(json.dumps({'i': fname_i, 'j': fname_j, 'diff': diff}) + '\n')
+
+
+def _pairwise_diff_task(i, j):
+    """
+    🧵 平行處理單位：算單一配對 (i, j) 的背景差異。
+    刻意不透過參數傳遞 slices，而是讀取 fork 繼承來的模組全域 _shared_slices，
+    這樣才不會每個任務都重新 pickle 一份完整影像陣列。
+    """
+    diff = _calc_overlap_diff(_shared_slices[i], _shared_slices[j])
+    return i, j, diff
+
 
 def _solve_global_offsets(n_slices, match_records):
     """建立稀疏矩陣並用 LSQ 解出每個切片的絕對背景 Offset"""
@@ -109,26 +293,100 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
         print("    ⚠️ 切片數量小於或等於 1，跳過背景匹配。")
         return [(s['data'], s['wcs']) for s in slices]
 
-    print(f"    🔍 尋找 {n_slices} 個切片之間的交集並計算背景落差...")
-    match_records = []
-    total_iterations = n_slices * (n_slices - 1) // 2
-    
-    with tqdm(total=total_iterations, desc="    [背景交集計算]", leave=False) as pbar:
-        for i in range(n_slices):
-            for j in range(i + 1, n_slices):
-                diff = _calc_overlap_diff(slices[i], slices[j])
+    filenames = [s['file'] for s in slices]
+    offsets_cache_path = _offsets_cache_path_for(tweakreg_files)
+    cached_offsets_by_name = _load_offsets_cache(offsets_cache_path, filenames)
+    # 兩個分支都可能用到，先算好路徑；沒進到配對分支的話底下就是單純的
+    # 「檢查有沒有殘留的舊檢查點、有的話清掉」。
+    checkpoint_path = _checkpoint_path_for(tweakreg_files)
+
+    if cached_offsets_by_name is not None:
+        # 上次已經完整解出這批檔案的 offset 了 (只是後面疊合階段才失敗)，
+        # 直接沿用，省掉整段配對 + reproject_interp + 求解，可能省下數小時。
+        print(f"    💾 偵測到背景 offset 快取，檔案清單完全吻合，直接沿用、跳過重新配對。")
+        offsets = np.array([cached_offsets_by_name[fn] for fn in filenames])
+    else:
+        # --- 🌟 快取每張圖的 footprint，避免原本 O(n^2) 次重複的 WCS 邊界計算 ---
+        # (footprint 只跟這張圖自己的 WCS/尺寸有關，跟配對對象無關，每張圖只需要算一次)
+        print(f"    📐 預先計算 {n_slices} 張圖各自的天空範圍 (footprint)...")
+        footprints = []
+        for s in slices:
+            coord = _get_footprint(s['wcs'], s['data'].shape)
+            footprints.append((
+                np.min(coord[:, 0]), np.max(coord[:, 0]),
+                np.min(coord[:, 1]), np.max(coord[:, 1]),
+            ))
+
+        # 不再兩兩全配對：每個節點只留「bounding box 重疊面積最大」的前 K 個鄰居，
+        # 再用連通性檢查補足必要的橋接邊，避免整個 mosaic 被切成互相沒有背景
+        # 約束的孤島。詳見 _select_matching_edges 的說明。
+        k_neighbors = max(1, int(BG_MATCH_K_NEIGHBORS))
+        candidate_pairs, n_full_candidates, n_bridge = _select_matching_edges(n_slices, footprints, k_neighbors)
+        candidate_pairs = list(candidate_pairs)
+        n_all_pairs = n_slices * (n_slices - 1) // 2
+        print(f"    ✂️ 配對篩選：全配對 {n_all_pairs} 組 → bounding box 真的重疊的有 {n_full_candidates} 組 "
+              f"→ 每節點取前 K={k_neighbors} 個最大重疊面積鄰居後剩 {len(candidate_pairs)} 組 "
+              f"(其中 {n_bridge} 組是為了保證連通性額外補上的橋接邊)。")
+
+        # --- 🌟 中斷檢查點：這步很花時間 (幾千組配對、每組都要 reproject_interp)，
+        # 而這台機器常常無預警重開機。用檔名比對上次留下的檢查點，已經算過的
+        # 配對直接沿用，不用重算；還沒算過的才丟給 worker。
+        done_map = _load_checkpoint(checkpoint_path)
+
+        match_records = []
+        pairs_to_run = []
+        for i, j in candidate_pairs:
+            key = (slices[i]['file'], slices[j]['file'])
+            if key in done_map:
+                diff = done_map[key]
                 if diff is not None:
                     match_records.append((i, j, diff))
-                pbar.update(1)
-                
-    print(f"    ⚖️ 成功建立 {len(match_records)} 個有效邊界約束，求解全局最小平方法...")
-    offsets = _solve_global_offsets(n_slices, match_records)
-    
+            else:
+                pairs_to_run.append((i, j))
+
+        if done_map:
+            print(f"    💾 偵測到中斷檢查點：{len(candidate_pairs) - len(pairs_to_run)} 組已算過、直接沿用，"
+                  f"剩下 {len(pairs_to_run)} 組要算。")
+
+        print(f"    🔍 平行計算 {len(pairs_to_run)} 組交集的背景落差...")
+        global _shared_slices
+        _shared_slices = slices  # 讓等一下 fork 出去的 worker 直接繼承這份資料
+
+        n_workers = max(1, int(PIPELINE_MAX_WORKERS))
+        try:
+            with ProcessPoolExecutor(max_workers=n_workers) as executor:
+                futures = {executor.submit(_pairwise_diff_task, i, j): (i, j) for i, j in pairs_to_run}
+                with tqdm(total=len(pairs_to_run), desc="    [背景交集計算]", leave=False) as pbar:
+                    for future in as_completed(futures):
+                        i, j = futures[future]
+                        try:
+                            _, _, diff = future.result()
+                            if diff is not None:
+                                match_records.append((i, j, diff))
+                            _append_checkpoint(checkpoint_path, slices[i]['file'], slices[j]['file'], diff)
+                        except Exception as e:
+                            print(f"    ⚠️ 配對 ({i},{j}) 計算失敗: {e}")
+                        pbar.update(1)
+        finally:
+            _shared_slices = None  # 釋放參考，讓記憶體可以被回收
+
+        print(f"    ⚖️ 成功建立 {len(match_records)} 個有效邊界約束，求解全局最小平方法...")
+        offsets = _solve_global_offsets(n_slices, match_records)
+        _save_offsets_cache(offsets_cache_path, filenames, offsets)
+
     print("    ✨ 套用背景 Offset 修正...")
+    # 🌟 一邊做一邊把原始那份放掉：扣掉 offset 會產生一份新陣列，如果做完整輪
+    # 才讓 slices 離開作用域，這中間就會同時存在「原始」與「校正後」兩整份
+    # 全解析度影像。768 張 NIRCam amp 切片的規模下，那個瞬間峰值足以把這台
+    # 11GB 的機器逼到只剩幾百 MB 可用，接著整個 Stage 3 都在 swap 上爬。
     equalized_data = []
     for idx, slc in enumerate(slices):
-        adjusted_data = slc['data'] - offsets[idx]
-        equalized_data.append((adjusted_data, slc['wcs']))
-        
+        equalized_data.append((slc['data'] - offsets[idx], slc['wcs']))
+        slc['data'] = None
+
+    # 這次順利跑完了，檢查點就不需要了，清掉避免跟下次的批次搞混。
+    if checkpoint_path is not None and checkpoint_path.exists():
+        checkpoint_path.unlink()
+
     print("    ✅ 全域背景拉平完畢！")
     return equalized_data
