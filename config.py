@@ -8,6 +8,22 @@ import os
 ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 
 # ==========================================
+# 📚 CRDS 參考檔快取設定
+# ==========================================
+# jwst 管線的每一個校正步驟都要跟 CRDS 拿參考檔。如果沒設這兩個環境變數，
+# crds 套件會退回 STScI 內部的預設路徑 /grp/crds/cache，在這台機器上當然
+# 不存在，Stage 1 一開始就會丟 "(FATAL) CRDS server connection and cache
+# load FAILED. Cannot continue."。ROOT_DIR 底下已經有一份下載好的完整快取
+# (references 就有 91GB)，直接指過去，順便省下重新下載的頻寬。
+#
+# ⚠️ 這段必須在 `import jwst` 之前執行 —— crds 套件在 import 當下就會把這些
+# 環境變數讀進模組層級的全域變數，之後再改就來不及了。core/ 底下的模組都是
+# 先 import jwst 才 import config，所以進入點 (main.py 等) 必須把 config
+# 放在所有 core.* 之前 import。
+os.environ.setdefault("CRDS_PATH", str(ROOT_DIR / "CRDS_cache"))
+os.environ.setdefault("CRDS_SERVER_URL", "https://jwst-crds.stsci.edu")
+
+# ==========================================
 # 🚀 系統與效能設定
 # ==========================================
 # 控制 OpenMP 和 OpenBLAS 的執行緒數量，避免吃光 CPU
@@ -16,15 +32,31 @@ os.environ["OMP_NUM_THREADS"] = MAX_THREADS
 os.environ["OPENBLAS_NUM_THREADS"] = MAX_THREADS
 
 # 為了防止 Stage 3 疊合時 OOM (Out Of Memory)
-# Stage 3 疊合時，若「投影後資料 + 權重」兩份暫存立方體預估會超過這個上限，
-# 就會改用磁碟 memmap 暫存陣列而不是整個攤開在記憶體裡；未來可以根據你的
-# RAM / VRAM 大小調整這個上限。
+# Stage 3 疊合是逐「橫帶」處理的，每一帶會把跟它重疊的那幾張圖攤開成
+# (張數, 帶高, 畫布寬) 的立方體。這個上限就是那一步的峰值記憶體預算：帶高
+# 會自動從預算回推 (見 core/mosaic.py 的 _pick_stack_chunk_size)，所以這個
+# 數字調大 = 每帶處理更多列、比較快但吃更多 RAM，調小則相反。抓 4096 是
+# 因為這台機器只有 11GB RAM，得留餘裕給 sigma_clip 的暫存。
 CHUNK_SIZE_LIMIT_MB = 4096
+
+# 投影暫存 (每張圖各自的小塊 .npy) 要放在「原生 Linux 檔案系統」，不能放在
+# ROOT_DIR (它在 WSL 掛載的 Windows 磁碟機上，走 9p 協定)。實測過 numpy 在
+# 9p 掛載點上對這種大陣列會直接丟 OSError: [Errno 5] Input/output error，
+# 換成這裡 (系統原生的 ext4) 才能正常建立。最終疊合完的圖還是存回 ROOT_DIR。
+COADD_TMP_DIR = Path("/tmp/jwst_coadd_tmp")
 
 # Stage 1&2 跨檔案平行處理的 worker 數量 (每個 worker 各自完整處理一個曝光檔案，
 # 檔案與檔案之間互不依賴，天然適合平行化)。目前機器只有 11GB RAM，先保守抓 3，
 # 之後如果觀察還有記憶體/CPU 餘裕可以再調高。
 PIPELINE_MAX_WORKERS = 3
+
+# Stage 3 疊合時「投影與羽化」那一步專用的平行度，刻意跟 PIPELINE_MAX_WORKERS
+# 分開設定。這一步的輸入 (equalize_backgrounds 回傳的全部原始解析度影像，
+# 常駐記憶體幾 GB 不放) 加上每個 worker 手上正在算的全畫布暫存陣列 (大範圍
+# mosaic 一張就將近 1GB)，疊起來很容易把 11GB RAM 榨乾到逼近 OOM。先降到
+# 1 (等於序列執行) 換取穩定，之後如果確定這台機器記憶體有餘裕、或者畫布
+# 沒那麼大，再調高換速度。
+COADD_REPROJECT_WORKERS = 1
 
 # ==========================================
 # 🔭 MAST API 查詢與下載設定
@@ -39,13 +71,46 @@ DOWNLOAD_TIMEOUT = 60
 # ⚙️ Pipeline 演算法參數
 # ==========================================
 # TweakReg 寬容模式參數 (給暗天體/MIRI 使用)
+#
+# 🌟 snr / searchrad / tolerance 這三個值是 2026-08-16 為了修 MIRI 星點分裂而
+# 放寬的。原本 snr=5.0 / searchrad=5.0 / tolerance=0.7 之下，F1000W 的 16 張
+# 曝光每張只偵測到 50-68 顆星，曝光之間的「相對對齊」有 5 張失敗 (visit
+# 012004 那 4 張只匹配到 2 顆、低於 minobj=5，另有 1 張 0 顆)，結果 16 張的
+# WCS 修正量全距達 0.29 角秒 ≈ 3.7 像素，疊起來星點就分裂成雙影。
+# 放寬之後每張偵測到 71-109 顆，改由 GAIA 絕對對齊 (140 個匹配) 統一處理全部
+# 曝光，修正量全距縮到 0.036 角秒 ≈ 0.33 像素。
+#
+# ⚠️ 這組值只在 MIRI (F1000W) 上驗證過。NIRCam 短波長的星點密度高出很多，
+# 沒有實測過這組參數在那邊是不是同樣合適 —— 之後要跑 F140M/F187N/F210M/F212N
+# 時記得先確認。
 TWEAKREG_ABS_REFCAT = 'GAIADR3'
-TWEAKREG_SNR_THRESHOLD = 5.0
+TWEAKREG_SNR_THRESHOLD = 3.0
 TWEAKREG_MINOBJ = 5
-TWEAKREG_SEARCHRAD = 5.0
+TWEAKREG_SEARCHRAD = 15.0
+TWEAKREG_TOLERANCE = 1.5
+
+# TweakReg 內部 (stpipe/tweakwcs) 的日誌等級。預設 ERROR 是為了讓管線輸出乾淨，
+# 但它會把「這張曝光只匹配到 2 顆星」這種關鍵失敗訊號一起吃掉 —— 上面那個星點
+# 分裂問題就是因為看不到這些訊息而多繞了很久。要診斷對齊問題時改成 "INFO"。
+STPIPE_LOG_LEVEL = "ERROR"
 
 # 壞點修復參數
 GAUSSIAN_KERNEL_STDDEV = 5
+
+# 只想保留特定 target 時的排除清單 (子字串比對，忽略大小寫)。下載階段 (拿
+# MAST 的 target_name 比對) 跟 Stage 3 (拿本地 FITS 檔頭的 TARGPROP 比對)
+# 都會套用這份清單。
+# - "OFF-FIELD"：背景校準空場，不是目標本體，一律排除。
+# - "159S"：N159 這個複合體裡分開快 5 角分的南側 (N159S) tile，跟主體不
+#   重疊，硬塞進同一張畫布會讓 Stage 3 疊合暴增到快 15000x25000 像素、
+#   直接把記憶體榨乾。先只處理主體，之後要兩塊都要再把這個拿掉即可。
+TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD", "159S"]
+
+# 背景拉平 (equalize_backgrounds) 圖論配對參數
+# 每張切片只跟「bounding box 重疊面積最大」的前 K 個鄰居做背景比對，取代
+# 原本兩兩全配對 (O(n^2))。K 之外還會另外跑一次連通性檢查，圖不連通時
+# 自動從全部候選裡挑面積最大的邊補上，確保不會出現互相沒有背景約束的孤島。
+BG_MATCH_K_NEIGHBORS = 20
 
 # 跨波段對齊 (astroalign) 找星參數
 ALIGNMENT_DETECT_SIGMA = 5.0          # 標準門檻 (背景之上幾個標準差)
