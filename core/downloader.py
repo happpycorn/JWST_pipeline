@@ -6,11 +6,12 @@ from astroquery.mast import Observations
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 
-try: from config import ROOT_DIR, DOWNLOAD_RETRIES, DEFAULT_SEARCH_RADIUS_ARCMIN
+try: from config import ROOT_DIR, DOWNLOAD_RETRIES, DEFAULT_SEARCH_RADIUS_ARCMIN, TARGET_NAME_EXCLUDE_SUBSTRINGS
 except ImportError:
     ROOT_DIR = Path("./")
     DOWNLOAD_RETRIES = 3
     DEFAULT_SEARCH_RADIUS_ARCMIN = 3
+    TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD"]
 
 def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
     """
@@ -62,14 +63,18 @@ def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
         print(f"  ⚠️ 找不到對應的觀測資料。")
         return []
 
-    # 排除背景校準空場 (OFF-FIELD)：這些是拿來扣背景的空曝光，不是目標本體，
-    # 混進疊圖會讓 WCS 畫布多出一塊沒有關聯的孤立區域，浪費時間也污染最終影像。
+    # 依 config.TARGET_NAME_EXCLUDE_SUBSTRINGS 排除不想要的 target (背景校準
+    # 空場 OFF-FIELD、或暫時不處理的 tile 如 N159S)：混進來會讓 Stage 3 的
+    # WCS 畫布多出不相關的孤立區域，浪費時間也可能污染/拖垮最終疊合。
     before_n = len(obs_table)
-    obs_table = obs_table[[not str(t).upper().startswith("OFF-FIELD") for t in obs_table["target_name"]]]
+    def _is_excluded_target(name):
+        name_upper = str(name).upper()
+        return any(sub.upper() in name_upper for sub in TARGET_NAME_EXCLUDE_SUBSTRINGS)
+    obs_table = obs_table[[not _is_excluded_target(t) for t in obs_table["target_name"]]]
     if len(obs_table) < before_n:
-        print(f"  🧹 已排除 {before_n - len(obs_table)} 筆 OFF-FIELD 背景校準空場。")
+        print(f"  🧹 依排除清單 {TARGET_NAME_EXCLUDE_SUBSTRINGS} 排除了 {before_n - len(obs_table)} 筆觀測。")
     if len(obs_table) == 0:
-        print(f"  ⚠️ 排除 OFF-FIELD 後找不到對應的觀測資料。")
+        print(f"  ⚠️ 套用排除清單後找不到對應的觀測資料。")
         return []
 
     products = Observations.get_product_list(obs_table) # type: ignore

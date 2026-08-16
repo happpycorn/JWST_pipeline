@@ -3,16 +3,17 @@ import sys
 import warnings
 import numpy as np
 from pathlib import Path
-from scipy.ndimage import binary_fill_holes, shift as scipy_shift
+from scipy.ndimage import binary_fill_holes
 
 from astropy.io import fits
 from astropy.convolution import Gaussian2DKernel, interpolate_replace_nans
+from astropy.stats import sigma_clipped_stats
 
 from reproject import reproject_interp
 from reproject.mosaicking import find_optimal_celestial_wcs
 
-# 引入相位比對演算法
-from skimage.registration import phase_cross_correlation
+import astroalign as aa
+from photutils.detection import DAOStarFinder
 
 # 🔍 神奇導航補丁
 current_dir = Path(__file__).resolve().parent
@@ -21,10 +22,20 @@ if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
 
 try:
-    from config import ROOT_DIR, GAUSSIAN_KERNEL_STDDEV
+    from config import (
+        ROOT_DIR, GAUSSIAN_KERNEL_STDDEV,
+        ALIGNMENT_DETECT_SIGMA, ALIGNMENT_DETECT_SIGMA_RELAXED,
+        ALIGNMENT_FWHM_PIX, ALIGNMENT_MIN_SOURCES,
+        ALIGNMENT_MAX_CONTROL_POINTS,
+    )
 except ImportError:
     ROOT_DIR = Path("./")
     GAUSSIAN_KERNEL_STDDEV = 5
+    ALIGNMENT_DETECT_SIGMA = 5.0
+    ALIGNMENT_DETECT_SIGMA_RELAXED = 2.5
+    ALIGNMENT_FWHM_PIX = 3.0
+    ALIGNMENT_MIN_SOURCES = 4
+    ALIGNMENT_MAX_CONTROL_POINTS = 200
 
 def _fix_nans_and_edges(aligned_data, footprint, stddev=GAUSSIAN_KERNEL_STDDEV):
     """修補影像內部因 WCS 扭曲或壞畫素產生的 NaN 破洞"""
@@ -50,45 +61,84 @@ def _fix_nans_and_edges(aligned_data, footprint, stddev=GAUSSIAN_KERNEL_STDDEV):
     aligned_data = np.nan_to_num(aligned_data, nan=0.0)
     return aligned_data
 
+def _detect_sources(data, sigma=ALIGNMENT_DETECT_SIGMA, fwhm=ALIGNMENT_FWHM_PIX,
+                     max_sources=ALIGNMENT_MAX_CONTROL_POINTS):
+    """
+    用 DAOStarFinder 在給定的統計門檻下偵星，回傳依亮度排序的 (x, y) 座標陣列。
+    偵測失敗或找不到星點時回傳空陣列，不丟例外。
+    """
+    try:
+        mean, median, std = sigma_clipped_stats(data, sigma=3.0, maxiters=5)
+        finder = DAOStarFinder(fwhm=fwhm, threshold=sigma * std)
+        sources = finder(data - median)
+    except Exception as e:
+        print(f"    ⚠️ 偵星時發生錯誤: {e}")
+        return np.empty((0, 2))
+
+    if sources is None or len(sources) == 0:
+        return np.empty((0, 2))
+
+    sources.sort('flux', reverse=True)
+    if len(sources) > max_sources:
+        sources = sources[:max_sources]
+
+    return np.column_stack((sources['xcentroid'], sources['ycentroid']))
+
+
 def _calculate_and_apply_shift(ref_data, moving_data):
     """
-    💎 核心：使用相位相關 (PCC) 計算整圖輪廓的偏移，並妥善處理 NaN
+    💎 核心：兩層 fallback 的跨波段精對齊 (photutils 明確偵星 + astroalign 特徵匹配)
+    標準門檻 → 寬容門檻 依序嘗試，找不到足夠可信的星點匹配就放棄精對齊並大聲警告，
+    不套用未經驗證的猜測位移。
+
+    （原本這裡還有第三層全圖相位相關 (PCC) 保底方案，但 PCC 是拿整張圖的像素分佈
+    做結構比對，前提是兩張圖在同一位置長得像 —— 這對跨濾鏡瀰漫星雲資料不成立
+    （不同濾鏡看到的物理結構本來就不同），且 PCC 沒有可信度指標可用來分辨「找到
+    真實偏移」還是「雜訊裡矇到的偽峰值」，實測下來不可靠，已移除。）
     """
-    print("    🧠 啟動全圖輪廓相位比對 (Phase Cross-Correlation)...")
-    
-    # 1. 處理 NaN 陷阱：將 NaN 補 0 避免傅立葉轉換崩潰
-    ref_calc = np.nan_to_num(ref_data, nan=0.0)
-    mov_calc = np.nan_to_num(moving_data, nan=0.0)
+    print("    🌟 啟動星點幾何特徵比對 (Astroalign)...")
 
-    # 建立遮罩：告訴演算法「哪裡是真實的資料，哪裡是補 0 的邊界」
-    ref_mask = ~np.isnan(ref_data)
-    mov_mask = ~np.isnan(moving_data)
+    # Astroalign 在偵星/比對時對 NaN 很敏感，這裡用中位數填補避免產生銳利的人工邊緣
+    ref_median = np.nanmedian(ref_data)
+    mov_median = np.nanmedian(moving_data)
+    ref_calc = np.nan_to_num(ref_data, nan=ref_median)
+    mov_calc = np.nan_to_num(moving_data, nan=mov_median)
 
-    # 2. 計算像素偏移量
-    try:
-        # 使用 skimage 高階的遮罩比對，支援 1/10 像素 (upsample_factor=10) 精準度
-        shift_val, error, diffphase = phase_cross_correlation(
-            ref_calc, mov_calc,
-            reference_mask=ref_mask, moving_mask=mov_mask,
-            upsample_factor=10
-        )
-    except TypeError:
-        # 相容較舊版的 scikit-image
-        print("    ⚠️ skimage 版本較舊，未套用遮罩，可能會受邊界些微影響。")
-        shift_val, error, diffphase = phase_cross_correlation(
-            ref_calc, mov_calc, upsample_factor=10
-        )
+    # --- 第一、二層：standard → relaxed 兩種門檻各嘗試一次 ---
+    for tier_name, sigma in [("標準", ALIGNMENT_DETECT_SIGMA),
+                              ("寬容", ALIGNMENT_DETECT_SIGMA_RELAXED)]:
+        ref_sources = _detect_sources(ref_calc, sigma=sigma)
+        mov_sources = _detect_sources(mov_calc, sigma=sigma)
+        print(f"    🔭 [{tier_name}門檻 σ={sigma}] 偵測到 {len(ref_sources)} 個參考星點 / "
+              f"{len(mov_sources)} 個目標星點")
 
-    print(f"    📏 算出輪廓殘差偏移量: Y 軸 {shift_val[0]:.2f}, X 軸 {shift_val[1]:.2f} pixels")
+        if len(ref_sources) < ALIGNMENT_MIN_SOURCES or len(mov_sources) < ALIGNMENT_MIN_SOURCES:
+            continue
 
-    # 3. 套用偏移：將移動影像對齊，推移產生的空白處填入 NaN (cval=np.nan)
-    print("    推移影像中...")
-    aligned_moving_data = scipy_shift(moving_data, shift_val, cval=np.nan, order=3)
+        try:
+            transf, _ = aa.find_transform(mov_sources, ref_sources)
+            shift_x, shift_y = transf.translation
+            print(f"    📏 成功匹配星點！算出真實偏移量: Y 軸 {shift_y:.2f}, X 軸 {shift_x:.2f} pixels")
 
-    # 稍微修正 footprint，把推移後變成 NaN 的地方標記為 0
-    new_footprint = (~np.isnan(aligned_moving_data)).astype(float)
-    
-    return aligned_moving_data, new_footprint
+            print("    推移影像中...")
+            aligned_moving_data, _ = aa.apply_transform(
+                transf, moving_data, ref_data, fill_value=np.nan
+            )
+            new_footprint = (~np.isnan(aligned_moving_data)).astype(float)
+            return aligned_moving_data, new_footprint
+
+        except aa.MaxIterError:
+            print(f"    ⚠️ [{tier_name}門檻] 星點數量足夠但無法收斂匹配，嘗試下一層...")
+            continue
+        except Exception as e:
+            print(f"    ⚠️ [{tier_name}門檻] Astroalign 發生未預期錯誤: {e}，嘗試下一層...")
+            continue
+
+    # 兩層門檻都找不到足夠可信的星點匹配 —— 不亂猜，直接沿用原始 WCS 投影結果並大聲警告
+    print("    ❌ WARNING：標準與寬容門檻皆找不到可信的星點匹配，此波段將不會被精對齊，"
+          "直接沿用原始 WCS 投影結果！")
+    new_footprint = (~np.isnan(moving_data)).astype(float)
+    return moving_data, new_footprint
 
 def run_alignment(target: str):
     target_path = Path(ROOT_DIR) / target
@@ -126,7 +176,7 @@ def run_alignment(target: str):
                 )
 
         # ---------------------------------------------------------
-        # ⭐️ 第二階：PCC 輪廓精對齊
+        # ⭐️ 第二階：星點特徵精對齊
         if reference_data is None:
             print("  📌 將此波段設為基準參考星圖 (Reference Image)")
             reference_data = aligned_data.copy()
