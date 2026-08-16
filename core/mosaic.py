@@ -1,7 +1,9 @@
 import os
 import glob
+import json
 import time
 import shutil
+import hashlib
 import warnings
 import numpy as np
 from pathlib import Path
@@ -161,7 +163,76 @@ def _reproject_single_image(data, wcs_slice, wcs_out, shape_out, feather_pixels)
             time.perf_counter() - t0)
 
 
-def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timings: dict) -> list:
+def _store_identity(tweakreg_files: list, wcs_out, shape_out) -> str:
+    """
+    投影暫存的身分指紋。只要輸入檔案清單、輸出畫布尺寸或輸出 WCS 有任何變動，
+    先前留下來的 .npy 就不能沿用 —— 例如改了排除清單、重跑過 TweakReg、或是
+    畫布因為納入不同的 tile 而改變。用這個指紋擋掉「沿用到不相干的殘骸」。
+    """
+    h = hashlib.sha1()
+    h.update("\n".join(sorted(os.path.basename(f) for f in tweakreg_files)).encode())
+    h.update(repr(tuple(shape_out)).encode())
+    h.update(str(wcs_out.to_header()).encode())
+    return h.hexdigest()[:16]
+
+
+def _load_projection_manifest(store_dir: Path, identity: str) -> dict:
+    """
+    讀取上一次中斷前已經投影完成的項目，回傳 {index: bbox or None}。
+
+    指紋對不上、或根本沒有 manifest 時回傳空 dict (代表整份暫存作廢)。
+    manifest 是逐行 JSON：就算寫到一半被砍，前面完整的行仍然讀得回來。
+    寫入順序刻意是「先原子性寫完 .npy，才追加 manifest 這一行」，所以只要某
+    一行存在，就保證它對應的 .npy 是完整的。
+    """
+    ident_path = store_dir / "identity.txt"
+    manifest = store_dir / "boxes.jsonl"
+    if not ident_path.exists() or not manifest.exists():
+        return {}
+    try:
+        if ident_path.read_text().strip() != identity:
+            return {}
+    except Exception:
+        return {}
+
+    done = {}
+    with open(manifest, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # 最後一行可能寫到一半就被砍
+            i = rec.get("i")
+            if i is None:
+                continue
+            bbox = rec.get("bbox")
+            if bbox is not None:
+                # 再確認檔案真的還在 (有人手動刪過就不能算數)
+                if not (store_dir / f"d{i:05d}.npy").exists() or \
+                   not (store_dir / f"w{i:05d}.npy").exists():
+                    continue
+                bbox = tuple(bbox)
+            done[i] = bbox
+    return done
+
+
+def _save_npy_atomic(path: Path, arr) -> None:
+    """
+    先寫到 .tmp 再 rename。同一個檔案系統上的 rename 是原子操作，所以中途被砍
+    只會留下一個沒人理的 .tmp，不會產生「看起來存在但內容截斷」的 .npy —— 那種
+    檔案續跑時沿用下去會直接疊出壞資料。
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        np.save(f, arr)
+    os.replace(tmp, path)
+
+
+def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timings: dict,
+                          identity: str = "") -> list:
     """
     Stage 3 疊合第一階段：把每張圖投影到共同畫布，只把「它實際覆蓋到的小塊」
     落地到 store_dir，回傳每張圖的 bounding box 清單 (沒重疊的圖為 None)。
@@ -179,13 +250,30 @@ def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timin
     reproject_total_time = 0.0
     bytes_written = 0
 
+    # 🌟 斷點續傳：投影是 Stage 3 最花時間的一步 (F115W 實測 80 分鐘)，而這台
+    # 機器會無預警重開機。沿用上次已經完成的部分，只跑還沒做的。
+    done = _load_projection_manifest(store_dir, identity) if identity else {}
+    for i, bbox in done.items():
+        if 0 <= i < n_images:
+            boxes[i] = bbox
+    todo = [i for i in range(n_images) if i not in done]
+    if done:
+        print(f"    💾 偵測到投影暫存：{len(done)} 張已完成、直接沿用，剩下 {len(todo)} 張要投影。")
+    # 已完成的那幾張原始資料現在就可以放掉，不必等投影迴圈跑到它們。
+    for i in done:
+        if 0 <= i < n_images:
+            input_data[i] = None
+
+    manifest_f = open(store_dir / "boxes.jsonl", "a")
+
     # 用執行緒池平行跑，每張圖各自存成獨立檔案，彼此互不干擾，逐張累計計時，
     # 避免洗版，最後印一次平均。
     n_workers = max(1, int(COADD_REPROJECT_WORKERS))
     with ThreadPoolExecutor(max_workers=n_workers) as executor:
         futures = {
-            executor.submit(_reproject_single_image, data, wcs_slice, wcs_out, shape_out, FEATHER_PIXELS): i
-            for i, (data, wcs_slice) in enumerate(input_data)
+            executor.submit(_reproject_single_image, input_data[i][0], input_data[i][1],
+                            wcs_out, shape_out, FEATHER_PIXELS): i
+            for i in todo
         }
         with tqdm(total=len(futures), desc="    [投影與羽化]", leave=False) as pbar:
             for future in as_completed(futures):
@@ -206,19 +294,29 @@ def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timin
                 # 註：這裡是直接改動呼叫端傳進來的 list，呼叫端投影後不會再用它。
                 input_data[i] = None
 
-                if bbox is None:
-                    continue
+                if bbox is not None:
+                    # 先把兩個 .npy 原子性寫完，再追加 manifest 這一行，順序不能
+                    # 反 —— manifest 有這一行就代表對應的 .npy 一定完整。
+                    _save_npy_atomic(store_dir / f"d{i:05d}.npy", data_sub)
+                    _save_npy_atomic(store_dir / f"w{i:05d}.npy", weight_sub)
+                    bytes_written += data_sub.nbytes + weight_sub.nbytes
+                    boxes[i] = bbox
 
-                np.save(store_dir / f"d{i:05d}.npy", data_sub)
-                np.save(store_dir / f"w{i:05d}.npy", weight_sub)
-                bytes_written += data_sub.nbytes + weight_sub.nbytes
-                boxes[i] = bbox
+                manifest_f.write(json.dumps({"i": i, "bbox": list(bbox) if bbox else None}) + "\n")
+                manifest_f.flush()
+                os.fsync(manifest_f.fileno())
                 del bbox, data_sub, weight_sub
 
+    manifest_f.close()
+
     timings["投影與羽化 (reproject_interp)"] = timings.get("投影與羽化 (reproject_interp)", 0.0) + reproject_total_time
-    avg_per_image = reproject_total_time / n_images if n_images else 0.0
-    print(f"    ⏱️  [投影與羽化] 耗時 {reproject_total_time:.1f} 秒 (共 {n_images} 張，平均 {avg_per_image:.2f} 秒/張)")
-    print(f"    💾 投影暫存共 {bytes_written / 1024 ** 3:.1f} GB 落地於 {store_dir}")
+    n_done = len(todo)
+    avg_per_image = reproject_total_time / n_done if n_done else 0.0
+    print(f"    ⏱️  [投影與羽化] 耗時 {reproject_total_time:.1f} 秒 "
+          f"(本次投影 {n_done} 張，平均 {avg_per_image:.2f} 秒/張；沿用 {len(done)} 張)")
+    total_bytes = sum(p.stat().st_size for p in store_dir.glob("*.npy"))
+    print(f"    💾 投影暫存共 {total_bytes / 1024 ** 3:.1f} GB 落地於 {store_dir} "
+          f"(本次新增 {bytes_written / 1024 ** 3:.1f} GB)")
 
     return boxes
 
@@ -381,11 +479,17 @@ def _custom_median_coadd(tweakreg_files: list, output_path: str, s3_dir: Path, t
     # 避免不同濾鏡的暫存互相覆蓋；開跑前先清乾淨，免得沿用到上一次跑到一半被
     # 砍掉留下的殘骸。
     tmp_dir = Path(COADD_TMP_DIR) / f"{Path(output_path).stem}_coadd_tmp"
-    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 🌟 只有在「指紋對不上」時才清掉暫存。指紋一致代表上次是同一批輸入、同一張
+    # 畫布，中途留下來的投影結果可以直接續用 (投影是整個 Stage 3 最貴的一步)。
+    identity = _store_identity(tweakreg_files, wcs_out, shape_out)
+    if not _load_projection_manifest(tmp_dir, identity):
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
+    (tmp_dir / "identity.txt").write_text(identity)
 
     # 2. 投影與羽化，結果逐張落地成小塊
-    boxes = _project_all_to_store(input_data, wcs_out, shape_out, tmp_dir, timings)
+    boxes = _project_all_to_store(input_data, wcs_out, shape_out, tmp_dir, timings, identity)
 
     # 🌟 投影完就把原始切片放掉：768 張全解析度影像加上各自的 gwcs 常駐約 3 GB，
     # 疊合階段完全用不到，留著只是白白壓縮後面的記憶體餘裕。

@@ -1,11 +1,16 @@
 """
-只跑 NIRCam 長波長那 5 個波段的完整流程 (下載 → Stage 1&2 → Stage 3)。
+跑指定波段的完整流程 (下載 → Stage 1&2 → Stage 3)。
 
 沿用 pipeline_tasks.json 裡的 target 與搜尋條件，確保下載階段的查詢跟 scout
-階段完全一致；只是把要處理的 task 限縮成下面 LW_FILTERS 這幾個。
+階段完全一致；只是把要處理的 task 限縮成命令列指定的那幾個波段。
 
-長波長的像素尺度是 0.063"/px (短波長是 0.031")，同一塊天區的畫布只有約 1/4
-的像素數，所以疊合遠比 F115W 便宜，適合先拿來驗證整條流程。
+用法:
+    python run_bands.py                 # 預設跑 NIRCam 長波長那 5 個
+    python run_bands.py F140M           # 只跑 F140M
+    python run_bands.py F140M F187N     # 跑指定的多個
+
+長波長的像素尺度是 0.063"/px、短波長是 0.031"，同一塊天區的畫布像素數差約
+4 倍，所以短波長波段的 Stage 3 明顯比長波長貴 (實測 F115W 約 9.5 小時)。
 """
 import json
 import sys
@@ -23,7 +28,7 @@ from core.downloader import download_uncal_data
 from core.pipeline12 import run_stages_1_and_2
 from core.mosaic import run_stage_3
 
-LW_FILTERS = ["F300M", "F335M", "F360M", "F460M", "F444W;F470N"]
+DEFAULT_FILTERS = ["F300M", "F335M", "F360M", "F460M", "F444W;F470N"]
 
 # 單一波段最多嘗試幾次，以及失敗後等多久再重試 (給遠端服務時間恢復)。
 MAX_BAND_ATTEMPTS = 3
@@ -39,13 +44,14 @@ def main():
         "search_radius_arcmin": data.get("search_radius_arcmin"),
     } if "ra" in data else None
 
-    tasks = [t for t in data["tasks"] if t["filter"] in LW_FILTERS]
-    missing = set(LW_FILTERS) - {t["filter"] for t in tasks}
+    wanted = sys.argv[1:] or DEFAULT_FILTERS
+    tasks = [t for t in data["tasks"] if t["filter"] in wanted]
+    missing = set(wanted) - {t["filter"] for t in tasks}
     if missing:
         print(f"⚠️ pipeline_tasks.json 裡找不到這些波段，將略過: {sorted(missing)}")
 
     print(f"🎯 目標: {target}")
-    print(f"📋 本次只處理 {len(tasks)} 個長波長波段: {[t['filter'] for t in tasks]}")
+    print(f"📋 本次處理 {len(tasks)} 個波段: {[t['filter'] for t in tasks]}")
     print("=" * 60)
 
     band_times = {}
