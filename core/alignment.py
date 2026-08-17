@@ -156,7 +156,13 @@ def run_alignment(target: str):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         synth_wcs, synth_shape = find_optimal_celestial_wcs(sci_hdus)
-    
+
+    # 這個畫布是所有波段的聯集，解析度取最細的那個 (NIRCam SW 0.031"/px)，
+    # 所以會比任何單一波段都大 —— 印出來才知道後面每張 reproject 要吃多少記憶體。
+    print(f"📏 全局畫布尺寸: {synth_shape[1]} x {synth_shape[0]} 像素 "
+          f"({synth_shape[0] * synth_shape[1] / 1e6:.0f} Mpix，float64 單張約 "
+          f"{synth_shape[0] * synth_shape[1] * 8 / 2**30:.1f} GiB)")
+
     for hdul in hduls: hdul.close()
 
     reference_data = None # 第一張圖將作為基準
