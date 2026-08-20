@@ -45,6 +45,15 @@ CHUNK_SIZE_LIMIT_MB = 4096
 # 換成這裡 (系統原生的 ext4) 才能正常建立。最終疊合完的圖還是存回 ROOT_DIR。
 COADD_TMP_DIR = Path("/tmp/jwst_coadd_tmp")
 
+# Stage 6 (PCA) 的暫存，跟上面同樣的理由放在原生 ext4：三個主成分的輸出各約
+# 970 MB，總共 2.9 GB，用 np.memmap 逐塊寫進來、全部填完才轉存成 FITS。
+PCA_TMP_DIR = Path("/tmp/jwst_pca_tmp")
+
+# PCA 每次處理幾列。15 個波段 × 242 Mpix × float64 = 29 GB，一次載不進 11GB
+# 的記憶體，所以協方差累加與投影都是逐橫帶做。100 列時單帶約 15 × 100 ×
+# 14959 × 8 B = 180 MB，加上遮罩與暫存還有很大餘裕。
+PCA_CHUNK_ROWS = 100
+
 # Stage 1&2 跨檔案平行處理的 worker 數量 (每個 worker 各自完整處理一個曝光檔案，
 # 檔案與檔案之間互不依賴，天然適合平行化)。目前機器只有 11GB RAM，先保守抓 3，
 # 之後如果觀察還有記憶體/CPU 餘裕可以再調高。
