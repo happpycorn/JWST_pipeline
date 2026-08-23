@@ -235,6 +235,25 @@ jwst_env/bin/python run_alignment_job.py
 
 ---
 
+## ⚠️ 待辦：Terzan 5 跑完後把 ROOT_DIR 改回 C 槽
+
+目前 `config.ROOT_DIR` 指向 `/mnt/d/Processed_JWST_Data`，那是為了塞下 Terzan 5
+（189 GiB 原始檔，推估膨脹到約 1.1 TB，而當時 C 槽只剩 829 GiB）。使用者要求
+**之後的目標寫回 C 槽**，這次就跑完不動它。
+
+現在不改是因為正在跑的管線已經把 config 載進記憶體，而且 `run_deconv.py`、
+`run_pca.py` 這些輔助腳本都是靠 `ROOT_DIR` 找資料 —— 中途改掉會讓它們找不到
+Terzan 5 的檔案。等這一輪結束再改：
+
+```python
+ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
+```
+
+`REFERENCE_DIR` 不必動，它本來就指著 C 槽的 CRDS 快取與 STPSF 資料。
+
+要在 C 槽放得下後續目標，得把清理真的打開（`CLEANUP_DRY_RUN = False`），那能
+回收約 60%；或者從任務清單裡拿掉某個濾鏡。
+
 ## 環境上的注意事項
 
 - 本機是 WSL2，跑在使用者的 Windows 遊戲主機上，共用 CPU 與實體磁碟；`ROOT_DIR` 位於 `/mnt/c`（9p mount，會穿過 Windows 檔案系統）。使用者玩遊戲時整條管線都會變慢。
