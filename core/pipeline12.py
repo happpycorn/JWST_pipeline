@@ -16,10 +16,11 @@ from photutils.background import Background2D, MedianBackground
 # 關閉 JWST pipeline 囉嗦的日誌，保持畫面乾淨
 logging.getLogger("stpipe").setLevel(logging.ERROR)
 
-try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS
+try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES
 except ImportError:
     ROOT_DIR = Path("./")
     PIPELINE_MAX_WORKERS = 3
+    DESTRIPE_EXCLUDE_PERCENTILES = (10.0, 30.0, 50.0, 90.0)
     MAX_THREADS = "8"
 
 def _destripe_single_amp_1f(fits_path: Path):
@@ -36,21 +37,40 @@ def _destripe_single_amp_1f(fits_path: Path):
         star_mask = sigma_clip(sci_data).mask # type: ignore
 
         # 2. 建立大尺度雲氣模型 (注意：此時寬度只剩 512，box_size 依然可以用 128)
+        #
+        # exclude_percentile 由嚴到寬逐級嘗試：擁擠視野 (球狀星團、銀河核球)
+        # 的星點遮罩比例高，用預設的 10 會讓每一個方格都不合格、直接丟例外。
+        # 詳見 config.DESTRIPE_EXCLUDE_PERCENTILES 的說明。
+        background, used_ep = None, None
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             bkg_estimator = MedianBackground()
-            bkg = Background2D(
-                sci_data, 
-                box_size=(128, 128), 
-                filter_size=(3, 3), 
-                sigma_clip=sigma_clip,  # type: ignore
-                bkg_estimator=bkg_estimator,
-                mask=star_mask,
-                fill_value=0.0
-            )
+            for ep in DESTRIPE_EXCLUDE_PERCENTILES:
+                try:
+                    bkg = Background2D(
+                        sci_data,
+                        box_size=(128, 128),
+                        filter_size=(3, 3),
+                        sigma_clip=sigma_clip,  # type: ignore
+                        bkg_estimator=bkg_estimator,
+                        mask=star_mask,
+                        fill_value=0.0,
+                        exclude_percentile=ep,
+                    )
+                    background, used_ep = bkg.background, ep
+                    break
+                except Exception:
+                    continue
+
+        if background is None:
+            # 連最寬鬆的門檻都建不出二維背景，退回全域中位數。這比讓整個檔案
+            # 失敗好：1/f 條紋的逐行修正才是這一步的主要目的，大尺度背景模型
+            # 只是為了讓逐行中位數不被雲氣梯度帶偏。
+            background = np.nanmedian(sci_data[~star_mask]) if (~star_mask).any() else 0.0
+            used_ep = -1
 
         # 3. 得到平坦殘差
-        flat_residuals = sci_data - bkg.background
+        flat_residuals = sci_data - background
 
         # 4. 逐行掃描 (不需要再分 4 個 amp 了)
         for row_idx in range(sci_data.shape[0]):
@@ -64,6 +84,7 @@ def _destripe_single_amp_1f(fits_path: Path):
                 sci_data[row_idx, :] -= offset
 
         hdul[0].header['DESTRIPE'] = (True, 'Advanced 1/f destriping applied (Single Amp)') # type: ignore
+        hdul[0].header['DSTRPEP'] = (used_ep, 'Background2D exclude_percentile used (-1=flat)') # type: ignore
         hdul.flush()
 
 def _split_rate_into_amps(rate_path: Path) -> list[Path]:
@@ -192,12 +213,26 @@ def run_stages_1_and_2(target: str, task: dict, uncal_files: list):
             executor.submit(_process_single_exposure, f_path, str(s1_dir), str(s2_dir)): f_path
             for f_path in uncal_files
         }
+        n_ok, failures = 0, []
         with tqdm(total=len(uncal_files), desc=f"   [{filt}] 進度", leave=False) as pbar:
             for future in as_completed(futures):
                 f_path = futures[future]
                 try:
                     result = future.result()
+                    n_ok += 1
                     pbar.set_postfix(file=Path(f_path).name[-15:])
                 except Exception as e:
+                    failures.append((Path(f_path).name, str(e)))
                     print(f"    ❌ {Path(f_path).name} 處理失敗: {e}")
                 pbar.update(1)
+
+    # 一定要彙總：先前每個檔案失敗只印一行、沒有任何統計，結果 100% 失敗時
+    # 這個函式仍然正常返回，呼叫端照樣印「✅ 波段完成」，直到 Stage 3 找不到
+    # 任何 cal 檔才發現不對。
+    print(f"    📊 Stage 1&2 統計：成功 {n_ok} / 失敗 {len(failures)}"
+          f" (共 {len(uncal_files)})")
+    if failures:
+        from collections import Counter
+        for msg, cnt in Counter(m.split("(")[0][:110] for _, m in failures).most_common(3):
+            print(f"       ×{cnt}  {msg}")
+    return n_ok, len(failures)

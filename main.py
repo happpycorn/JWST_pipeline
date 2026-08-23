@@ -86,7 +86,11 @@ def run_main():
             continue
             
         # 步驟 B: Stage 1 & 2 (包含高階 Background2D 1/f 去雜訊)
-        run_stages_1_and_2(target, task, uncal_files)
+        result = run_stages_1_and_2(target, task, uncal_files)
+        if isinstance(result, tuple) and result[0] == 0:
+            print(f"⛔ {filt} 的 Stage 1&2 全部失敗（{result[1]} 個檔案），"
+                  f"跳過後續步驟。\n")
+            continue
         
         # 步驟 C: 客製化 Stage 3 (TweakReg 寬容對齊 + 中位數畫布疊合)
         run_stage_3(target, task)
