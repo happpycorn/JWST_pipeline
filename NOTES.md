@@ -130,12 +130,15 @@ Siril 匯入序列會把檔案改名成 `R_00001.fits`…，對應表寫在 `*_c
 
 `stpsf` (原 WebbPSF) 要求 `numpy<2.4.0`，而 `jwst_env` 用的是 2.4.4。裝在一起會把 numpy 降級，連帶影響 Stage 1&2 的 worker 子行程。所以 stpsf 另外裝在 `stpsf_env`，`core/deconv.py` 的 `make_theoretical_psf` 以子行程呼叫 `make_psf.py`，兩邊靠 FITS 檔當介面。
 
-`stpsf_env/` 與 `stpsf_data/` 共約 800 MB，不進版控。重建方式：
+兩者都不進版控。放置位置刻意分開：**`stpsf_env/` 留在專案目錄旁**（跟 `jwst_env` 一致，那是環境不是資料），**129 MB 的參考資料放在 `ROOT_DIR/stpsf_data/`**，跟 `CRDS_cache` 同一層 —— 兩者性質相同，都是外部下載的參考檔，集中在資料碟才好備份與搬移。
+
+重建方式：
 
 ```bash
 python3 -m venv stpsf_env
 stpsf_env/bin/pip install stpsf
-mkdir -p stpsf_data && cd stpsf_data
+
+mkdir -p "$ROOT_DIR/stpsf_data" && cd "$ROOT_DIR/stpsf_data"
 curl -L -o d.tar.gz "https://stsci.box.com/shared/static/kqfolg2bfzqc4mjkgmujo06d3iaymahv.gz"
 tar xzf d.tar.gz && rm d.tar.gz
 ```

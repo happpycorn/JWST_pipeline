@@ -9,4 +9,7 @@ pipeline_tasks.json
 # STPSF (原 WebbPSF) 的獨立虛擬環境與參考資料，共約 800 MB，不進版控。
 # 重建方式見 NOTES.md 的「Stage 7：解捲積」一節。
 stpsf_env/*
+# stpsf_data 現在是指向 ROOT_DIR 的符號連結，兩種寫法都要蓋到：
+# 帶斜線的只擋目錄內容，擋不住連結本身。
+stpsf_data
 stpsf_data/*

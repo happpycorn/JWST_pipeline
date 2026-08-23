@@ -60,8 +60,11 @@ PCA_CHUNK_ROWS = 100
 # 理論 PSF 由 STPSF (原 WebbPSF) 產生，但 stpsf 要求 numpy<2.4.0 而這裡是
 # 2.4.4，裝在一起會把 numpy 降級、連帶影響管線。所以 stpsf 另外裝在自己的
 # 虛擬環境，main.py 以子行程呼叫、靠 FITS 檔當介面。
+# stpsf_env 跟 jwst_env 一樣留在專案目錄旁 (那是環境不是資料)，但 129 MB 的
+# 參考資料放在 ROOT_DIR 底下，跟 CRDS_cache 同一層 —— 兩者性質相同，都是外部
+# 下載的參考檔，集中在資料碟才好備份與搬移。
 STPSF_PYTHON = Path(__file__).parent / "stpsf_env" / "bin" / "python"
-STPSF_DATA = Path(__file__).parent / "stpsf_data" / "stpsf-data"
+STPSF_DATA = ROOT_DIR / "stpsf_data" / "stpsf-data"
 
 # Stage 3 疊合完是否自動接著做解捲積。
 DECONV_ENABLED = True
