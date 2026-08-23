@@ -24,11 +24,16 @@ def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
 
     回傳下載成功的 _uncal.fits 檔案路徑列表。
     """
-    prop_id = str(task.get("proposal_id", "Unknown"))
+    # proposal_id 允許是列表：同一個天體常被多個計畫觀測，合起來下載才拿得到
+    # 完整深度 (Terzan 5 的 F200W 單看 5502 只有 6.2 ks，加上 5381 是 52.6 ks)。
+    # MAST 的 query_criteria 本來就吃列表，這裡只是別把它 str() 掉。
+    prop_raw = task.get("proposal_id", "Unknown")
+    prop_id = [str(x) for x in prop_raw] if isinstance(prop_raw, (list, tuple)) else str(prop_raw)
     inst = str(task.get("instrument", "Unknown"))
     filt = str(task.get("filter", "Unknown"))
 
-    print(f"  📦 準備獲取資料: Proposal [{prop_id}] | 儀器 [{inst}] | 波段 [{filt}]")
+    shown = ",".join(prop_id) if isinstance(prop_id, list) else prop_id
+    print(f"  📦 準備獲取資料: Proposal [{shown}] | 儀器 [{inst}] | 波段 [{filt}]")
 
     # 建立該波段專屬的資料夾結構
     base_dir = Path(ROOT_DIR) / target / filt

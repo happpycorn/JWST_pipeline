@@ -12,6 +12,7 @@ from core.downloader import download_uncal_data
 from core.pipeline12 import run_stages_1_and_2
 from core.mosaic import run_stage_3
 from core.deconv import make_theoretical_psf, run_deconv
+from core.cleanup import cleanup_band
 
 def deconvolve_band(target, task):
     """對這個波段剛疊好的成品做解捲積，PSF 用 STPSF 算的理論 PSF。"""
@@ -105,6 +106,14 @@ def run_main():
                 # 解捲積失敗不該讓整條管線停下 —— Stage 3 的成品已經產出了，
                 # 它才是後續所有步驟真正依賴的東西。
                 print(f"    ⚠️ {filt} 解捲積失敗，保留疊合成品繼續: "
+                      f"{type(exc).__name__}: {exc}")
+
+        # 步驟 E: 清掉不再需要的中繼檔 (刻意排在解捲積之後，確定成品都產出了)
+        if config.CLEANUP_AFTER_BAND:
+            try:
+                cleanup_band(target, filt, dry_run=config.CLEANUP_DRY_RUN)
+            except Exception as exc:
+                print(f"    ⚠️ {filt} 清理失敗，中繼檔原樣保留: "
                       f"{type(exc).__name__}: {exc}")
 
         print(f"✅ 波段 {filt} 處理完成。\n")

@@ -4,8 +4,14 @@ import os
 # ==========================================
 # 📂 路徑與目錄設定
 # ==========================================
-# 請將這裡改成你實際的工作目錄
-ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
+# 觀測資料的工作目錄。放在 D 槽是因為單一目標很容易吃掉幾百 GB：實測
+# NGC 6528 的原始檔 33.8 GiB 會膨脹成 203 GiB (約 6 倍)，Terzan 5 的 189 GiB
+# 原始檔推估要 1.1 TB，C 槽放不下。
+ROOT_DIR = Path("/mnt/d/Processed_JWST_Data")
+
+# 參考資料 (CRDS 快取 91 GB、STPSF 128 MB) 刻意跟 ROOT_DIR 脫鉤，留在原處。
+# 它們跟觀測目標無關、換目標不必動，而且 CRDS 那份重新下載要很久。
+REFERENCE_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 
 # ==========================================
 # 📚 CRDS 參考檔快取設定
@@ -20,7 +26,7 @@ ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 # 環境變數讀進模組層級的全域變數，之後再改就來不及了。core/ 底下的模組都是
 # 先 import jwst 才 import config，所以進入點 (main.py 等) 必須把 config
 # 放在所有 core.* 之前 import。
-os.environ.setdefault("CRDS_PATH", str(ROOT_DIR / "CRDS_cache"))
+os.environ.setdefault("CRDS_PATH", str(REFERENCE_DIR / "CRDS_cache"))
 os.environ.setdefault("CRDS_SERVER_URL", "https://jwst-crds.stsci.edu")
 
 # ==========================================
@@ -64,18 +70,61 @@ PCA_CHUNK_ROWS = 100
 # 參考資料放在 ROOT_DIR 底下，跟 CRDS_cache 同一層 —— 兩者性質相同，都是外部
 # 下載的參考檔，集中在資料碟才好備份與搬移。
 STPSF_PYTHON = Path(__file__).parent / "stpsf_env" / "bin" / "python"
-STPSF_DATA = ROOT_DIR / "stpsf_data" / "stpsf-data"
+STPSF_DATA = REFERENCE_DIR / "stpsf_data" / "stpsf-data"
 
 # Stage 3 疊合完是否自動接著做解捲積。
 DECONV_ENABLED = True
 
-# Richardson-Lucy 的迭代次數。沒有「正確答案」：越多越銳利，也越放大雜訊、
-# 在亮源周圍產生振鈴。15 是保守起點。
-DECONV_ITERATIONS = 15
+# Richardson-Lucy 的迭代次數。
+#
+# 判斷標準不是「看起來銳不銳利」，而是「解出來的星點寬度有沒有低於 PSF 本身」
+# —— 物理上不可能解析得比 PSF 細，FWHM 掉到 PSF FWHM 以下就代表 RL 只是把流量
+# 擠成尖峰了。
+#
+# NGC 6528 F115W 實測 (理論 PSF FWHM 1.954 px、原圖星點 2.257 px)：
+#
+#   迭代    FWHM     vs PSF    峰值倍率
+#     3    2.257     1.155      1.37x
+#     5    2.106     1.077      1.99x     ← 最後一個仍比 PSF 寬的設定
+#     8    1.954     1.000      2.66x
+#    15    1.954     1.000      3.42x     ← FWHM 不再下降，峰值卻繼續爬
+#
+# 8 次之後 FWHM 就到底了，多出來的迭代沒換到解析度、只在堆高峰值。原圖本來就
+# 只比理論 PSF 寬 16%，可修的模糊不多，所以次數要保守。
+# 實測 NGC 6528 F115W 的「黑眼圈」(亮星周圍的負環)，以背景雜訊為單位量環的
+# 最低點 —— 不能除以峰值，峰值本身會被放大好幾倍、把環稀釋掉：
+#
+#   迭代   環最低(σ)   峰值倍率
+#     0      -1.52      1.00     ← 原圖基準
+#     2      -1.41      1.02     沒比原圖差，但也幾乎沒銳化
+#     3      -2.14      1.43     ← 目前採用
+#     5      -3.33      2.01     肉眼可見的黑眼圈
+#    15      -4.05      3.31
+#
+# 換經驗 PSF 沒有幫助：擁擠星團的星點切片會混進鄰星，量出來的 PSF 外翼/峰值
+# 達 6.8e-3 (警戒線 1e-3 的 7 倍)，3 次就已經是 -3.21σ，比理論 PSF 更差。
+DECONV_ITERATIONS = 3
 
 # PSF 核心的邊長 (像素，會取奇數) 與計算時的視場 (角秒)。
 DECONV_PSF_SIZE = 33
 DECONV_PSF_FOV = 4.0
+
+# ==========================================
+# 波段完成後的中繼檔清理
+# ==========================================
+# 一個目標的中繼檔很容易吃掉幾百 GB (NGC 6528 的 33.8 GiB 原始檔膨脹成 203 GiB)，
+# 而其中大部分跑完就用不到了。保留策略見 core/cleanup.py 的說明：關鍵是
+# 04_stage3 的 _tweakreg.fits 一定要留 —— 背景匹配 (equalize_backgrounds) 直接
+# 讀它，而且有它在，run_stage_3 重跑時會跳過 TweakReg，03_stage2 的 cal 檔就
+# 沒有保留價值了。
+CLEANUP_AFTER_BAND = True
+
+# 保留幾個 amp 切片當樣本，供 1/f 除噪與 Background2D 的參數測試用。取等間隔
+# 而不是前 N 個，才不會全部來自同一次曝光的同一顆偵測器。
+CLEANUP_KEEP_AMP_SAMPLES = 24
+
+# 真的執行刪除前先看一遍。True 時只列出會刪什麼、不動手。
+CLEANUP_DRY_RUN = True
 
 # Stage 1&2 跨檔案平行處理的 worker 數量 (每個 worker 各自完整處理一個曝光檔案，
 # 檔案與檔案之間互不依賴，天然適合平行化)。目前機器只有 11GB RAM，先保守抓 3，
