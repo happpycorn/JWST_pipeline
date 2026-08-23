@@ -122,11 +122,63 @@ F187N 有一個像素的 starless 輸出是 **1.0002，撞到 StarNet 的上限*
 
 Siril 匯入序列會把檔案改名成 `R_00001.fits`…，對應表寫在 `*_conversion.txt`。`_resolve_band_names` 會讀它把波段名稱還原，否則報告與載荷圖上只會是無意義的流水號，看不出哪個主成分由哪個波長主導。
 
-## 待辦 #1：JWST 特化的 Deconvolution
+## Stage 7：解捲積 — 已完成，2026-08-23
 
-用 WebbPSF 依 filter + detector 產生 PSF。
+`core/deconv.py` + `make_psf.py` + `run_deconv.py`。管線會在 Stage 3 疊合之後自動執行 (`config.DECONV_ENABLED`)，輸出到 `<波段>/05_deconv/`。
 
-注意：經過 dither、羽化與 sigma-clip 疊合之後，成品的**有效 PSF 與單張曝光的 PSF 並不相同**，直接拿單張的 PSF 去解捲積會不準。需要先決定如何估計有效 PSF。
+### 為什麼需要兩個虛擬環境
+
+`stpsf` (原 WebbPSF) 要求 `numpy<2.4.0`，而 `jwst_env` 用的是 2.4.4。裝在一起會把 numpy 降級，連帶影響 Stage 1&2 的 worker 子行程。所以 stpsf 另外裝在 `stpsf_env`，`core/deconv.py` 的 `make_theoretical_psf` 以子行程呼叫 `make_psf.py`，兩邊靠 FITS 檔當介面。
+
+`stpsf_env/` 與 `stpsf_data/` 共約 800 MB，不進版控。重建方式：
+
+```bash
+python3 -m venv stpsf_env
+stpsf_env/bin/pip install stpsf
+mkdir -p stpsf_data && cd stpsf_data
+curl -L -o d.tar.gz "https://stsci.box.com/shared/static/kqfolg2bfzqc4mjkgmujo06d3iaymahv.gz"
+tar xzf d.tar.gz && rm d.tar.gz
+```
+
+資料檔的下載網址寫在 `stpsf/utils.py` 裡，之後版本可能會變，屆時從那裡找。
+
+### 兩個 STPSF 的坑
+
+- **NIRCam 長波偵測器叫 `NRCA5` / `NRCB5`，不是 `NRCALONG`。** 用字串比對 "LONG" 篩選會全部漏掉，把短波濾鏡送進長波偵測器會直接丟 `RuntimeError: The requested wavelengths are too short for NIRCam long wave channel`。現在改成設好濾鏡後問 `inst.channel`，讓 stpsf 自己判定 short/long。
+- **MIRI 的 `MIRIFULONG` / `MIRIFUSHORT` 是 IFU 的偵測器**，成像只有 `MIRIM`。
+
+### 像素尺度必須對齊
+
+理論 PSF 算出來是在偵測器尺度 (NIRCam 短波 0.031327″/px)，但疊合成品是重投影到自訂畫布上的 (實測 N159 是 0.030697″/px)。解捲積的核心必須跟資料同尺度，所以 `make_psf.py --match <成品>` 會從成品的 WCS 讀出尺度並重取樣。預設對該波長的全部 8 顆偵測器各算一次再平均，因為成品本來就是多偵測器疊起來的。
+
+### 有效 PSF 確實比理論 PSF 寬，但影響沒有想像中大
+
+原本的顧慮是「經過 dither、羽化與 sigma-clip 疊合，成品的有效 PSF 比單張曝光寬，用理論 PSF 會過度銳化」。實測 N159 F115W：
+
+| PSF 來源 | FWHM |
+|---|---|
+| 理論 (STPSF) | 1.95 px |
+| 經驗 (從成品星點量) | 2.52 px |
+
+有效 PSF 確實寬了 **29%**，顧慮成立。但兩者解出來的結果都收斂到 FWHM 1.954 px，理論 PSF 只是銳化得比較保守 (逐星中位比 0.756 vs 0.707)、峰值提升較少 (2.37x vs 2.81x)，振鈴兩者都極輕微。**預期中的「理論 PSF 會明顯過度銳化」並沒有發生。**
+
+兩條路都保留：`run_deconv.py --psf <檔案>` 用外部 PSF，不給則從影像自己的星點量經驗 PSF。
+
+### Richardson-Lucy 的三個前提
+
+1. **要求非負**。天文成品扣完背景後背景區有大量負值，直接餵會發散。解之前整體加偏移讓最小值為正，解完扣回 —— 線性平移不影響卷積關係。
+2. **不吃 NaN**。先記下遮罩、填成背景值，解完把 NaN 寫回去。
+3. **迭代次數沒有正確答案**。越多越銳利，也越放大雜訊。預設 15。
+
+實測流量守恆到 **−0.0000%**，這是 RL 的正確行為：它重新分配光而不創造光。
+
+### ⚠️ 經驗 PSF 的平台問題
+
+第一版的經驗 PSF 做出來，解捲積後圖上散布著暗方塊，尺寸 **34×33，正好等於 PSF 的 33×33**。原因是星點切片裡的局部背景沒扣乾淨 (原本只扣全域中位數，但星團與星雲的背景隨位置變化)，在疊出來的 PSF 上留成一層平台；RL 把平台當成星光，於是在每顆星周圍挖掉一個 PSF 大小的方形凹陷。
+
+修正是兩層：改用 `Background2D` 扣二維背景模型再取切片，然後把 PSF 外圈中位數當平台估計扣掉。外翼/峰值從 **1.90e-3 降到 3.16e-4**。程式會自己檢查，`wing_ratio > 1e-3` 就印警告。
+
+**這個數字是判斷 PSF 乾不乾淨最有用的單一指標**，換資料時先看它。
 
 ---
 

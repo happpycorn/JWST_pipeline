@@ -54,6 +54,26 @@ PCA_TMP_DIR = Path("/tmp/jwst_pca_tmp")
 # 14959 × 8 B = 180 MB，加上遮罩與暫存還有很大餘裕。
 PCA_CHUNK_ROWS = 100
 
+# ==========================================
+# Stage 7：解捲積
+# ==========================================
+# 理論 PSF 由 STPSF (原 WebbPSF) 產生，但 stpsf 要求 numpy<2.4.0 而這裡是
+# 2.4.4，裝在一起會把 numpy 降級、連帶影響管線。所以 stpsf 另外裝在自己的
+# 虛擬環境，main.py 以子行程呼叫、靠 FITS 檔當介面。
+STPSF_PYTHON = Path(__file__).parent / "stpsf_env" / "bin" / "python"
+STPSF_DATA = Path(__file__).parent / "stpsf_data" / "stpsf-data"
+
+# Stage 3 疊合完是否自動接著做解捲積。
+DECONV_ENABLED = True
+
+# Richardson-Lucy 的迭代次數。沒有「正確答案」：越多越銳利，也越放大雜訊、
+# 在亮源周圍產生振鈴。15 是保守起點。
+DECONV_ITERATIONS = 15
+
+# PSF 核心的邊長 (像素，會取奇數) 與計算時的視場 (角秒)。
+DECONV_PSF_SIZE = 33
+DECONV_PSF_FOV = 4.0
+
 # Stage 1&2 跨檔案平行處理的 worker 數量 (每個 worker 各自完整處理一個曝光檔案，
 # 檔案與檔案之間互不依賴，天然適合平行化)。目前機器只有 11GB RAM，先保守抓 3，
 # 之後如果觀察還有記憶體/CPU 餘裕可以再調高。

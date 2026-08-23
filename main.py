@@ -11,6 +11,27 @@ import config  # noqa: F401
 from core.downloader import download_uncal_data
 from core.pipeline12 import run_stages_1_and_2
 from core.mosaic import run_stage_3
+from core.deconv import make_theoretical_psf, run_deconv
+
+def deconvolve_band(target, task):
+    """對這個波段剛疊好的成品做解捲積，PSF 用 STPSF 算的理論 PSF。"""
+    filt = task["filter"]
+    s3_dir = Path(config.ROOT_DIR) / target / filt / "04_stage3"
+    products = sorted(s3_dir.glob("*final_i2d.fits"))
+    if not products:
+        print(f"    ⏭️ {s3_dir} 裡找不到疊合成品，跳過解捲積。")
+        return
+
+    image = products[0]
+    out_dir = Path(config.ROOT_DIR) / target / filt / "05_deconv"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    psf_path = out_dir / f"psf_{filt}_theory.fits"
+
+    print(f"\n🔬 Stage 7: {filt} 解捲積 (理論 PSF)")
+    make_theoretical_psf(task["instrument"], filt, image, psf_path)
+    run_deconv(image, out_dir=out_dir, num_iter=config.DECONV_ITERATIONS,
+               psf_path=psf_path)
+
 
 def load_tasks(json_path="pipeline_tasks.json"):
     if not os.path.exists(json_path):
@@ -69,7 +90,19 @@ def run_main():
         
         # 步驟 C: 客製化 Stage 3 (TweakReg 寬容對齊 + 中位數畫布疊合)
         run_stage_3(target, task)
-        
+
+        # 步驟 D: 解捲積 (理論 PSF)
+        # 刻意放在 Stage 3 之後、跨波段對齊之前：對齊會重投影並內插，先解捲積
+        # 才是在原生取樣上做，核心與資料的對應最單純。
+        if config.DECONV_ENABLED:
+            try:
+                deconvolve_band(target, task)
+            except Exception as exc:
+                # 解捲積失敗不該讓整條管線停下 —— Stage 3 的成品已經產出了，
+                # 它才是後續所有步驟真正依賴的東西。
+                print(f"    ⚠️ {filt} 解捲積失敗，保留疊合成品繼續: "
+                      f"{type(exc).__name__}: {exc}")
+
         print(f"✅ 波段 {filt} 處理完成。\n")
 
     from core.alignment import run_alignment
