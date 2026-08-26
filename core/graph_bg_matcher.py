@@ -6,17 +6,25 @@ from pathlib import Path
 import numpy as np
 from tqdm import tqdm
 from astropy.io import fits
-from astropy.stats import sigma_clip
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import lsqr
 from reproject import reproject_interp
 from jwst import datamodels
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-try: from config import PIPELINE_MAX_WORKERS, BG_MATCH_K_NEIGHBORS
+try:
+    from config import (
+        PIPELINE_MAX_WORKERS, BG_MATCH_K_NEIGHBORS,
+        BG_MATCH_STAT_NCLIP, BG_MATCH_STAT_LSIGMA,
+        BG_MATCH_STAT_USIGMA, BG_MATCH_STAT_BINWIDTH,
+    )
 except ImportError:
     PIPELINE_MAX_WORKERS = 3
     BG_MATCH_K_NEIGHBORS = 20
+    BG_MATCH_STAT_NCLIP = 5
+    BG_MATCH_STAT_LSIGMA = 4.0
+    BG_MATCH_STAT_USIGMA = 4.0
+    BG_MATCH_STAT_BINWIDTH = 0.1
 
 # 模組層級全域變數：在 Linux 的 fork 模式下，ProcessPoolExecutor 產生 worker
 # process 時會直接複製 (copy-on-write) 目前的記憶體狀態，讓 worker 免費拿到
@@ -120,6 +128,54 @@ def _select_matching_edges(n_slices, footprints, k_neighbors):
     return selected, len(all_candidates), n_bridge
 
 
+def _robust_mode(arr, nclip=None, lsig=None, usig=None, binwidth=None):
+    """
+    仿官方 jwst.skymatch 預設統計量 (stsci.imagestats 的 mode)：先做 nclip
+    輪 sigma-clipping 收斂出 mean/std，binwidth 用「收斂後的 std」換算成
+    實際 bin 寬度，min/max 則用原始未裁切陣列的全範圍去建直方圖 (跟官方
+    C 實作一致：clip 只用來決定 bin 寬度，直方圖統計仍吃全部像素)，取峰值
+    bin 後用左右鄰居的高度差做拋物線內插，得到次 bin 解析度的眾數估計。
+
+    跟原本的 median/3σ/3輪 相比：在 F277W 上實測比較過 (compare_bg_stat.py)，
+    重疊區只要混進一點瀰漫星光/星團光暈，median 就會被拖著偏移，mode
+    (直方圖峰值) 咬住真正的天空底噪比較準——281 組真實重疊配對裡最小平方
+    解出後的自洽殘差從 0.0956 降到 0.0725 (低 24%)。
+    """
+    nclip = BG_MATCH_STAT_NCLIP if nclip is None else nclip
+    lsig = BG_MATCH_STAT_LSIGMA if lsig is None else lsig
+    usig = BG_MATCH_STAT_USIGMA if usig is None else usig
+    binwidth = BG_MATCH_STAT_BINWIDTH if binwidth is None else binwidth
+
+    arr = arr[np.isfinite(arr)]
+    if arr.size < 20:
+        return float("nan")
+    mean, std = float(np.mean(arr)), float(np.std(arr))
+    lo, hi = float(arr.min()), float(arr.max())
+    for _ in range(nclip):
+        clipmin, clipmax = mean - lsig * std, mean + usig * std
+        sel = (arr >= clipmin) & (arr <= clipmax)
+        if sel.sum() < 20:
+            break
+        mean, std = float(arr[sel].mean()), float(arr[sel].std())
+        if std <= 0:
+            break
+
+    hwidth = binwidth * std
+    drange = hi - lo
+    if hwidth <= 0 or drange <= 0 or hwidth > drange:
+        return mean
+    nbins = int(drange / hwidth) + 1
+    dz = drange / (nbins - 1) if nbins > 1 else drange
+    hist, _ = np.histogram(arr, bins=nbins, range=(lo, lo + dz * nbins))
+    peak = int(np.argmax(hist))
+    if peak == 0 or peak == nbins - 1:
+        return lo + (peak + 0.5) * hwidth
+    dh1, dh2 = float(hist[peak] - hist[peak - 1]), float(hist[peak] - hist[peak + 1])
+    denom = dh1 + dh2
+    frac = 0.5 * (dh1 - dh2) / denom if denom != 0 else 0.5
+    return lo + (peak + frac) * hwidth
+
+
 def _calc_overlap_diff(slice_A, slice_B):
     """
     計算切片 B 相對於 A 的純背景亮度差異 (B - A)。
@@ -130,22 +186,20 @@ def _calc_overlap_diff(slice_A, slice_B):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         array_B_projected, _ = reproject_interp(
-            (slice_B['data'], slice_B['wcs']), 
-            slice_A['wcs'], 
+            (slice_B['data'], slice_B['wcs']),
+            slice_A['wcs'],
             shape_out=slice_A['data'].shape
         )
-    
+
     overlap_mask = ~np.isnan(slice_A['data']) & ~np.isnan(array_B_projected)
-    if np.sum(overlap_mask) < 100: 
-        return None 
-    
+    if np.sum(overlap_mask) < 100:
+        return None
+
     # 提取重疊區的兩者差值
     diff_arr = array_B_projected[overlap_mask] - slice_A['data'][overlap_mask]
-    
-    # 使用 Sigma-Clipping 濾除重疊區內的恆星或極端值，只留純背景
-    clipped_diff = sigma_clip(diff_arr, sigma=3.0, maxiters=3, masked=False)
-    
-    return float(np.nanmedian(clipped_diff)) # type: ignore
+
+    # 用仿官方 skymatch 的 mode 統計量取代 median，理由見 _robust_mode 的說明
+    return _robust_mode(diff_arr)
 
 def _offsets_cache_path_for(tweakreg_files: list):
     """

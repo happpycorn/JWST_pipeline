@@ -4,14 +4,58 @@ import time
 from pathlib import Path
 from astroquery.mast import Observations
 from astropy.coordinates import SkyCoord
+from astropy.io import fits
 import astropy.units as u
 
-try: from config import ROOT_DIR, DOWNLOAD_RETRIES, DEFAULT_SEARCH_RADIUS_ARCMIN, TARGET_NAME_EXCLUDE_SUBSTRINGS
+try:
+    from config import (
+        ROOT_DIR, DOWNLOAD_RETRIES, DEFAULT_SEARCH_RADIUS_ARCMIN,
+        TARGET_NAME_EXCLUDE_SUBSTRINGS, CROP_DEC_RANGE, EXCLUDE_FILE_PATTERNS,
+    )
 except ImportError:
     ROOT_DIR = Path("./")
     DOWNLOAD_RETRIES = 3
     DEFAULT_SEARCH_RADIUS_ARCMIN = 3
     TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD"]
+    CROP_DEC_RANGE = None
+    EXCLUDE_FILE_PATTERNS = []
+
+
+def _exposure_dec(fits_path) -> float | None:
+    """讀本地 uncal FITS 的 SCI 表頭拿這次曝光實際指向的 Dec (DEC_REF，缺的話退回 CRVAL2)。"""
+    try:
+        with fits.open(fits_path) as hdul:
+            hdr = hdul['SCI'].header if 'SCI' in hdul else hdul[1].header
+            return hdr.get('DEC_REF') or hdr.get('CRVAL2')
+    except Exception:
+        return None
+
+
+def _filter_crop_and_excluded(file_list: list) -> list:
+    """
+    依 config.CROP_DEC_RANGE / EXCLUDE_OBS_IDS 過濾掉不相關的曝光——這兩份
+    清單是空間裁切跟壞資料排除，跟 TARGET_NAME_EXCLUDE_SUBSTRINGS 的「排除
+    整個 target/tile」是不同層級的過濾，在同一個地方一起做，Stage 1&2 就
+    完全不用碰到這些檔案，省下的時間跟後面的 Stage 3 是一致的。
+    """
+    if not file_list:
+        return file_list
+    kept, n_crop, n_pat = [], 0, 0
+    for f in file_list:
+        name = os.path.basename(f)
+        if EXCLUDE_FILE_PATTERNS and any(all(frag in name for frag in pat) for pat in EXCLUDE_FILE_PATTERNS):
+            n_pat += 1
+            continue
+        if CROP_DEC_RANGE:
+            dec = _exposure_dec(f)
+            if dec is None or not (CROP_DEC_RANGE[0] <= dec <= CROP_DEC_RANGE[1]):
+                n_crop += 1
+                continue
+        kept.append(f)
+    if n_crop or n_pat:
+        print(f"  🧹 空間裁切/壞資料排除：跳過 {n_crop} 筆裁切區外的曝光、"
+              f"{n_pat} 筆命中排除 pattern {EXCLUDE_FILE_PATTERNS} 的曝光，剩下 {len(kept)} 筆。")
+    return kept
 
 def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
     """
@@ -111,6 +155,9 @@ def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
 
     # 驗證本地檔案
     downloaded_files = glob.glob(os.path.join(raw_dir, "*_uncal.fits"))
-    print(f"  ✅ 成功確認本地端有 {len(downloaded_files)} 筆原始資料。\n")
-    
+    print(f"  ✅ 成功確認本地端有 {len(downloaded_files)} 筆原始資料。")
+
+    downloaded_files = _filter_crop_and_excluded(downloaded_files)
+    print()
+
     return downloaded_files

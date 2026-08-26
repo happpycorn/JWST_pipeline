@@ -16,31 +16,71 @@ from photutils.background import Background2D, MedianBackground
 # 關閉 JWST pipeline 囉嗦的日誌，保持畫面乾淨
 logging.getLogger("stpipe").setLevel(logging.ERROR)
 
-try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES
+try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES, MIN_VALID_BOX_FRAC, DESTRIPE_STRIPE_THRESHOLD, DESTRIPE_ROW_PERCENTILE
 except ImportError:
     ROOT_DIR = Path("./")
     PIPELINE_MAX_WORKERS = 3
     DESTRIPE_EXCLUDE_PERCENTILES = (10.0, 30.0, 50.0, 90.0)
+    MIN_VALID_BOX_FRAC = 0.3
+    DESTRIPE_STRIPE_THRESHOLD = 0.070
+    DESTRIPE_ROW_PERCENTILE = 20.0
     MAX_THREADS = "8"
+
+def _measure_row_striping(sci_data, star_mask):
+    """
+    量殘留的逐列條紋強度：每列取未遮罩像素的中位數，再算相鄰列差值的 MAD。
+
+    只用已經算好的 star_mask，不需要判定遠場 (遠場那版在球狀星團核心會因為
+    到處都是星而失效)。跟遠場版的相關係數 0.9917，門檻換算見
+    config.DESTRIPE_STRIPE_THRESHOLD。
+    """
+    ny = sci_data.shape[0]
+    row_med = np.full(ny, np.nan)
+    for r in range(ny):
+        v = sci_data[r][~star_mask[r]]
+        v = v[np.isfinite(v)]
+        if v.size >= 20:
+            row_med[r] = np.median(v)
+    row_med = row_med[np.isfinite(row_med)]
+    if row_med.size <= 10:
+        return None
+    return float(mad_std(np.diff(row_med)))
+
 
 def _destripe_single_amp_1f(fits_path: Path):
     """
     💎 單一放大器 1/f 除噪：處理已切分好的 512x2048 影像
+
+    ⚠️ 這一步是「疊在官方 refpix 之上」的額外修正，不是唯一的 1/f 處理。
+    Detector1Pipeline 的 refpix 已經用參考像素做過修正了，所以這裡先量殘留
+    條紋、夠低就整段跳過 —— 對已經乾淨的切片再修一次只會製造過扣。
+    詳見 config.DESTRIPE_STRIPE_THRESHOLD。
     """
     with fits.open(fits_path, mode='update') as hdul:
         if hdul[0].header.get('DESTRIPE', False): return # type: ignore
-            
+
         sci_data = hdul['SCI'].data # type: ignore
-        
+
         # 1. 建立點光源遮罩
         sigma_clip = SigmaClip(sigma=3.0)
         star_mask = sigma_clip(sci_data).mask # type: ignore
+
+        # 1.5 先看 refpix 之後還剩多少條紋，夠乾淨就別再動它
+        stripe = _measure_row_striping(sci_data, star_mask)
+        if stripe is not None and stripe < DESTRIPE_STRIPE_THRESHOLD:
+            hdul[0].header['DESTRIPE'] = (False, 'skipped: refpix residual already low') # type: ignore
+            hdul[0].header['DSTRPMET'] = (stripe, 'residual row-striping metric (MAD)') # type: ignore
+            hdul[0].header['DSTRPEP'] = (-2, 'no Background2D fit needed (skipped)') # type: ignore
+            hdul.flush()
+            return
 
         # 2. 建立大尺度雲氣模型 (注意：此時寬度只剩 512，box_size 依然可以用 128)
         #
         # exclude_percentile 由嚴到寬逐級嘗試：擁擠視野 (球狀星團、銀河核球)
         # 的星點遮罩比例高，用預設的 10 會讓每一個方格都不合格、直接丟例外。
         # 詳見 config.DESTRIPE_EXCLUDE_PERCENTILES 的說明。
+        box_size = (128, 128)
+        box_total_px = box_size[0] * box_size[1]
         background, used_ep = None, None
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -49,7 +89,7 @@ def _destripe_single_amp_1f(fits_path: Path):
                 try:
                     bkg = Background2D(
                         sci_data,
-                        box_size=(128, 128),
+                        box_size=box_size,
                         filter_size=(3, 3),
                         sigma_clip=sigma_clip,  # type: ignore
                         bkg_estimator=bkg_estimator,
@@ -57,6 +97,15 @@ def _destripe_single_amp_1f(fits_path: Path):
                         fill_value=0.0,
                         exclude_percentile=ep,
                     )
+                    # 🌟 沒拋例外不代表擬合是對的：exclude_percentile 太嚴時可能
+                    # 只有兩三個方格真正合格，其餘全靠這兩三格內插出一張假的
+                    # 平坦背景 (見 config.MIN_VALID_BOX_FRAC 的說明)。這裡直接
+                    # 檢查有多少方格是「真正算出來的」而不是內插補的，太少就
+                    # 當作這一級失敗，往下一級 exclude_percentile 升級。
+                    min_required_px = box_total_px * (1 - ep / 100.0)
+                    valid_frac = float(np.mean(bkg.npixels_mesh >= min_required_px))
+                    if valid_frac < MIN_VALID_BOX_FRAC:
+                        continue
                     background, used_ep = bkg.background, ep
                     break
                 except Exception:
@@ -78,12 +127,19 @@ def _destripe_single_amp_1f(fits_path: Path):
             row_mask = star_mask[row_idx, :] # type: ignore
             
             valid_pixels = row_flat[~row_mask]
-            
+
             if len(valid_pixels) > 20: # 稍微降低門檻，因為寬度只剩 512
-                offset = np.nanmedian(valid_pixels)
+                # 用低百分位而不是中位數：星光汙染是單邊的 (只會把值往上帶)，
+                # 中位數剛好坐在汙染開始生效的位置，低百分位坐在汙染之前。
+                # 它造成的低估對每一列都一樣，只是墊低一個常數，Stage 3 的
+                # 背景配對會吸收掉。詳見 config.DESTRIPE_ROW_PERCENTILE。
+                offset = np.nanpercentile(valid_pixels, DESTRIPE_ROW_PERCENTILE)
                 sci_data[row_idx, :] -= offset
 
         hdul[0].header['DESTRIPE'] = (True, 'Advanced 1/f destriping applied (Single Amp)') # type: ignore
+        hdul[0].header['DSTRPMET'] = (stripe if stripe is not None else -1.0,
+                                      'residual row-striping metric (MAD)') # type: ignore
+        hdul[0].header['DSTRPPCT'] = (DESTRIPE_ROW_PERCENTILE, 'row offset percentile used') # type: ignore
         hdul[0].header['DSTRPEP'] = (used_ep, 'Background2D exclude_percentile used (-1=flat)') # type: ignore
         hdul.flush()
 
@@ -208,6 +264,15 @@ def run_stages_1_and_2(target: str, task: dict, uncal_files: list):
     n_workers = max(1, int(PIPELINE_MAX_WORKERS))
     print(f"  ⚙️ 啟動 Pipeline 1 & 2: 處理 {len(uncal_files)} 筆曝光 (平行 {n_workers} workers)...")
 
+    # ⚠️ 曾經在這裡加過 max_tasks_per_child=8，想解決 worker 長壽命導致記憶體
+    # 越漲越高、逼機器狂換 swap 的問題。實測結果是它會導致死鎖——三個 worker
+    # 幾乎同時處理完各自的 8 個任務、同時觸發回收時，process pool 卡死不動
+    # (兩次重跑都精準卡在 24 = 3×8 這個任務數，process 存活但幾乎不吃 CPU，
+    # 掛了將近 10 小時)。懷疑是 CRDS 或 _init_worker 設的執行緒環境變數在
+    # worker 重生時沒有乾淨地重新初始化。移除，寧可接受原本的記憶體風險
+    # (配合 config.CROP_DEC_RANGE 已經先把檔案數砍掉快 30%，加上人工盯著)，
+    # 也不要在不知情的情況下卡死。要重新處理這個問題，得用手動分批重建
+    # ProcessPoolExecutor 的方式，不要再用這個 stdlib 參數。
     with ProcessPoolExecutor(max_workers=n_workers, initializer=_init_worker) as executor:
         futures = {
             executor.submit(_process_single_exposure, f_path, str(s1_dir), str(s2_dir)): f_path

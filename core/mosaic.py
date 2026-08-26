@@ -28,7 +28,7 @@ import logging
 from core.graph_bg_matcher import equalize_backgrounds
 
 try:
-    from config import ROOT_DIR, TWEAKREG_ABS_REFCAT, TWEAKREG_SNR_THRESHOLD, TWEAKREG_MINOBJ, TWEAKREG_SEARCHRAD, TWEAKREG_TOLERANCE, STPIPE_LOG_LEVEL, CHUNK_SIZE_LIMIT_MB, PIPELINE_MAX_WORKERS, TARGET_NAME_EXCLUDE_SUBSTRINGS, COADD_TMP_DIR, COADD_REPROJECT_WORKERS
+    from config import ROOT_DIR, TWEAKREG_ABS_REFCAT, TWEAKREG_SNR_THRESHOLD, TWEAKREG_MINOBJ, TWEAKREG_SEARCHRAD, TWEAKREG_TOLERANCE, STPIPE_LOG_LEVEL, CHUNK_SIZE_LIMIT_MB, PIPELINE_MAX_WORKERS, TARGET_NAME_EXCLUDE_SUBSTRINGS, COADD_TMP_DIR, COADD_REPROJECT_WORKERS, CROP_DEC_RANGE, EXCLUDE_FILE_PATTERNS
 except ImportError:
     ROOT_DIR = Path("./")
     TWEAKREG_ABS_REFCAT = 'GAIADR3'
@@ -41,6 +41,8 @@ except ImportError:
     PIPELINE_MAX_WORKERS = 3
     COADD_REPROJECT_WORKERS = 1
     COADD_TMP_DIR = Path("/tmp/jwst_coadd_tmp")
+    CROP_DEC_RANGE = None
+    EXCLUDE_FILE_PATTERNS = []
     TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD"]
 
 # 必須排在上面的 config import 之後 —— 這行要讀 STPIPE_LOG_LEVEL。
@@ -546,6 +548,38 @@ def _filter_excluded_targets(file_list: list) -> list:
     return kept
 
 
+def _filter_crop_and_excluded(file_list: list) -> list:
+    """
+    依 config.CROP_DEC_RANGE / EXCLUDE_OBS_IDS 過濾掉不相關/已知有問題的檔案，
+    跟 downloader.py 下載階段用的是同一份設定。這裡再做一次是因為既有的
+    cal/tweakreg 檔案可能是在這兩個設定值出現「之前」就已經跑完 Stage 1&2
+    的 (例如 Terzan 5 的 F115W)，靠下載階段那次過濾攔不住，得在 Stage 3
+    的輸入這裡再把關一次。
+    """
+    if not file_list or (not CROP_DEC_RANGE and not EXCLUDE_FILE_PATTERNS):
+        return file_list
+    kept, n_crop, n_pat = [], 0, 0
+    for f in file_list:
+        name = os.path.basename(f)
+        if EXCLUDE_FILE_PATTERNS and any(all(frag in name for frag in pat) for pat in EXCLUDE_FILE_PATTERNS):
+            n_pat += 1
+            continue
+        if CROP_DEC_RANGE:
+            try:
+                hdr = fits.getheader(f, ('SCI', 1))
+                dec = hdr.get('DEC_REF') or hdr.get('CRVAL2')
+            except Exception:
+                dec = None
+            if dec is None or not (CROP_DEC_RANGE[0] <= dec <= CROP_DEC_RANGE[1]):
+                n_crop += 1
+                continue
+        kept.append(f)
+    if n_crop or n_pat:
+        print(f"    🧹 空間裁切/壞資料排除：跳過 {n_crop} 筆裁切區外的檔案、"
+              f"{n_pat} 筆命中排除 pattern {EXCLUDE_FILE_PATTERNS} 的檔案，剩下 {len(kept)} 筆。")
+    return kept
+
+
 def run_stage_3(target: str, task: dict):
     """
     Stage 3 總管：建立關聯表 -> WCS 對齊 -> 投影疊合
@@ -569,6 +603,7 @@ def run_stage_3(target: str, task: dict):
     # (例如只留 N159 主體、排除 N159S)，不想要的 tile 從一開始就不會進 TweakReg。
     all_cal_files = glob.glob(str(s2_dir / "*_cal.fits"))
     cal_files = _filter_excluded_targets(all_cal_files)
+    cal_files = _filter_crop_and_excluded(cal_files)
     if not cal_files:
         print(f"    ⚠️ 在 {s2_dir} 找不到 _cal.fits 檔案 (或都被排除清單濾掉了)。")
         return
@@ -617,6 +652,7 @@ def run_stage_3(target: str, task: dict):
     # 沿用了舊 tweakreg 結果」的情況，例如 F115W 這種舊結果混雜兩個 tile 的檔案)
     tweakreg_files = glob.glob(str(s3_dir / "*_tweakreg.fits"))
     tweakreg_files = _filter_excluded_targets(tweakreg_files)
+    tweakreg_files = _filter_crop_and_excluded(tweakreg_files)
     with _timed("Coadd", stage_timings):
         _custom_median_coadd(tweakreg_files, final_output_path, s3_dir)
 
