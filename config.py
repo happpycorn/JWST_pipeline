@@ -156,6 +156,13 @@ DEFAULT_SEARCH_RADIUS_ARCMIN = 3
 DOWNLOAD_RETRIES = 3
 DOWNLOAD_TIMEOUT = 60
 
+# MAST 查詢失敗後的重試間隔 (秒)，每次重試會再乘上次數逐步拉長。
+# 查詢跟下載一樣需要重試：實測遇過 MAST 後端資料庫故障
+# (RemoteServiceError: Cannot open database "CAOMv240" ... Login failed)，
+# 原本這個例外會炸穿 main.py，害還沒輪到的波段全部沒跑。伺服器端的瞬時
+# 問題不該終結整批任務，重試用完就跳過這個波段、繼續下一個。
+QUERY_RETRY_WAIT_SEC = 30
+
 # ==========================================
 # ⚙️ Pipeline 演算法參數
 # ==========================================

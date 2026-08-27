@@ -11,6 +11,7 @@ try:
     from config import (
         ROOT_DIR, DOWNLOAD_RETRIES, DEFAULT_SEARCH_RADIUS_ARCMIN,
         TARGET_NAME_EXCLUDE_SUBSTRINGS, CROP_DEC_RANGE, EXCLUDE_FILE_PATTERNS,
+        QUERY_RETRY_WAIT_SEC,
     )
 except ImportError:
     ROOT_DIR = Path("./")
@@ -19,6 +20,7 @@ except ImportError:
     TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD"]
     CROP_DEC_RANGE = None
     EXCLUDE_FILE_PATTERNS = []
+    QUERY_RETRY_WAIT_SEC = 30
 
 
 def _exposure_dec(fits_path) -> float | None:
@@ -106,8 +108,26 @@ def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
         query_params["radius"] = DEFAULT_SEARCH_RADIUS_ARCMIN * u.arcmin
     # 否則代表 scout 階段是純 proposal_id 查詢 (沒有座標)，這裡也不加座標條件，維持一致。
 
-    # 查詢與過濾
-    obs_table = Observations.query_criteria(**query_params) # type: ignore
+    # 查詢與過濾。
+    #
+    # 查詢跟下載一樣要重試：MAST 後端會間歇性故障 (實測遇過
+    # RemoteServiceError: Cannot open database "CAOMv240" ... Login failed)，
+    # 而這個例外原本會一路往上炸穿 main.py，讓「還沒輪到的波段」全部陪葬。
+    # 一個瞬時的伺服器問題不該終結整批任務。
+    obs_table = None
+    for attempt in range(DOWNLOAD_RETRIES):
+        try:
+            obs_table = Observations.query_criteria(**query_params) # type: ignore
+            break
+        except Exception as e:
+            print(f"  ❌ MAST 查詢失敗 (嘗試 {attempt + 1}/{DOWNLOAD_RETRIES}): {type(e).__name__}: {str(e)[:160]}")
+            if attempt < DOWNLOAD_RETRIES - 1:
+                wait = QUERY_RETRY_WAIT_SEC * (attempt + 1)   # 逐次拉長，等伺服器復原
+                print(f"  🔄 {wait} 秒後重試...")
+                time.sleep(wait)
+    if obs_table is None:
+        print(f"  🚨 MAST 查詢重試 {DOWNLOAD_RETRIES} 次仍失敗，跳過這個波段。")
+        return []
     if len(obs_table) == 0:
         print(f"  ⚠️ 找不到對應的觀測資料。")
         return []
