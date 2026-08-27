@@ -1,0 +1,45 @@
+{
+    "target": "Terzan 5",
+    "ra": 267.02083333,
+    "dec": -24.78,
+    "search_radius_arcmin": 2.0,
+    "generated_by": "JWST Scout Phase (merged 5381+5502)",
+    "tasks": [
+        {
+            "proposal_id": [
+                "5381",
+                "5502"
+            ],
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F115W",
+            "enabled": true
+        },
+        {
+            "proposal_id": [
+                "5381",
+                "5502"
+            ],
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F200W",
+            "enabled": true
+        },
+        {
+            "proposal_id": [
+                "5381",
+                "5502"
+            ],
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F277W",
+            "enabled": true
+        },
+        {
+            "proposal_id": [
+                "5381",
+                "5502"
+            ],
+            "instrument": "NIRCAM/IMAGE",
+            "filter": "F356W",
+            "enabled": true
+        }
+    ]
+}
