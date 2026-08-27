@@ -28,23 +28,46 @@ except ImportError:
 
 def _measure_row_striping(sci_data, star_mask):
     """
-    量殘留的逐列條紋強度：每列取未遮罩像素的中位數，再算相鄰列差值的 MAD。
+    量殘留的逐列條紋強度，回傳【無量綱】比值：
+    逐列中位數的相鄰差 MAD ÷ 純雜訊下該有的相鄰差。
 
-    只用已經算好的 star_mask，不需要判定遠場 (遠場那版在球狀星團核心會因為
-    到處都是星而失效)。跟遠場版的相關係數 0.9917，門檻換算見
-    config.DESTRIPE_STRIPE_THRESHOLD。
+    ⚠️ 一定要正規化，不能用原始的 MAD 當門檻。每個列中位數本身就帶著
+    σ/√n 的統計雜訊，所以原始 MAD 的大小會跟著資料的雜訊水準跑 —— 深曝光
+    跟淺曝光、不同儀器之間根本不能比。實測 NGC 5134 (0.2 ks 快照) 的原始
+    MAD 落在 0.047~0.076，而 Terzan 5 (15.6 ks) 是 0.013~0.367，同一個
+    絕對門檻在兩邊的意義完全不同：0.070 在 Terzan 5 剛好切在雙峰的谷底，
+    在 NGC 5134 卻切進分佈內部、只挑掉最上面 17%，導致大量真的有條紋的
+    切片被跳過 (使用者一眼就看出成品條紋沒處理掉)。
+
+    正規化之後比值有明確意義：1.0 代表逐列抖動跟純雜訊一樣、沒有真的條紋；
+    數值越大代表條紋結構越強。分母的 1.253 是中位數標準誤相對標準差的係數，
+    √2 是因為取了相鄰差。
     """
     ny = sci_data.shape[0]
     row_med = np.full(ny, np.nan)
+    row_npix = np.full(ny, np.nan)
     for r in range(ny):
         v = sci_data[r][~star_mask[r]]
         v = v[np.isfinite(v)]
         if v.size >= 20:
             row_med[r] = np.median(v)
-    row_med = row_med[np.isfinite(row_med)]
-    if row_med.size <= 10:
+            row_npix[r] = v.size
+    ok = np.isfinite(row_med)
+    if ok.sum() <= 10:
         return None
-    return float(mad_std(np.diff(row_med)))
+
+    raw = float(mad_std(np.diff(row_med[ok])))
+    sky = sci_data[np.isfinite(sci_data) & ~star_mask]
+    if sky.size < 100:
+        return None
+    sigma = float(mad_std(sky))
+    n_per_row = float(np.nanmedian(row_npix))
+    if not np.isfinite(sigma) or sigma <= 0 or not np.isfinite(n_per_row) or n_per_row <= 0:
+        return None
+    noise_floor = 1.253 * sigma / np.sqrt(n_per_row) * np.sqrt(2)
+    if noise_floor <= 0:
+        return None
+    return raw / noise_floor
 
 
 def _destripe_single_amp_1f(fits_path: Path):
