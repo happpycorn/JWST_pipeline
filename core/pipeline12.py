@@ -5,6 +5,7 @@ from pathlib import Path
 from tqdm import tqdm
 from astropy.io import fits
 from astropy.stats import SigmaClip, mad_std
+from scipy.stats import norm
 from jwst import datamodels
 
 from jwst.pipeline import Detector1Pipeline, Image2Pipeline
@@ -16,7 +17,7 @@ from photutils.background import Background2D, MedianBackground
 # 關閉 JWST pipeline 囉嗦的日誌，保持畫面乾淨
 logging.getLogger("stpipe").setLevel(logging.ERROR)
 
-try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES, MIN_VALID_BOX_FRAC, DESTRIPE_STRIPE_THRESHOLD, DESTRIPE_ROW_PERCENTILE
+try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES, MIN_VALID_BOX_FRAC, DESTRIPE_STRIPE_THRESHOLD, DESTRIPE_ROW_PERCENTILE, DESTRIPE_CONTAM_THRESHOLD
 except ImportError:
     ROOT_DIR = Path("./")
     PIPELINE_MAX_WORKERS = 3
@@ -24,6 +25,7 @@ except ImportError:
     MIN_VALID_BOX_FRAC = 0.3
     DESTRIPE_STRIPE_THRESHOLD = 0.070
     DESTRIPE_ROW_PERCENTILE = 20.0
+    DESTRIPE_CONTAM_THRESHOLD = 0.05
     MAX_THREADS = "8"
 
 def _measure_row_striping(sci_data, star_mask):
@@ -145,24 +147,50 @@ def _destripe_single_amp_1f(fits_path: Path):
         flat_residuals = sci_data - background
 
         # 4. 逐行掃描 (不需要再分 4 個 amp 了)
-        for row_idx in range(sci_data.shape[0]):
-            row_flat = flat_residuals[row_idx, :]
-            row_mask = star_mask[row_idx, :] # type: ignore
-            
-            valid_pixels = row_flat[~row_mask]
+        #
+        # 先把每一列的三個統計量一次算完，再決定要用哪個估計量 —— 因為「該用
+        # 中位數還是低百分位」取決於這張切片的汙染程度，得先量過才知道。
+        z_low = float(-norm.ppf(DESTRIPE_ROW_PERCENTILE / 100.0))
+        n_rows = sci_data.shape[0]
+        row_med = np.full(n_rows, np.nan)
+        row_low = np.full(n_rows, np.nan)
+        row_sig = np.full(n_rows, np.nan)
+        for row_idx in range(n_rows):
+            valid_pixels = flat_residuals[row_idx][~star_mask[row_idx]]
+            valid_pixels = valid_pixels[np.isfinite(valid_pixels)]
+            if valid_pixels.size > 20:  # 稍微降低門檻，因為寬度只剩 512
+                row_med[row_idx] = np.median(valid_pixels)
+                row_low[row_idx] = np.percentile(valid_pixels, DESTRIPE_ROW_PERCENTILE)
+                row_sig[row_idx] = mad_std(valid_pixels)
 
-            if len(valid_pixels) > 20: # 稍微降低門檻，因為寬度只剩 512
-                # 用低百分位而不是中位數：星光汙染是單邊的 (只會把值往上帶)，
-                # 中位數剛好坐在汙染開始生效的位置，低百分位坐在汙染之前。
-                # 它造成的低估對每一列都一樣，只是墊低一個常數，Stage 3 的
-                # 背景配對會吸收掉。詳見 config.DESTRIPE_ROW_PERCENTILE。
-                offset = np.nanpercentile(valid_pixels, DESTRIPE_ROW_PERCENTILE)
-                sci_data[row_idx, :] -= offset
+        # 汙染指標：(中位數 − 偏差校正後的低百分位) / σ。
+        # 常態分佈下低百分位落在 −z·σ，把 z·σ 加回去就得到一個「應該等於中位數」
+        # 的估計量。兩者的差值因此直接量到「中位數被單邊汙染往上推了多少」。
+        ok = np.isfinite(row_med) & np.isfinite(row_sig) & (row_sig > 0)
+        contam = float(np.median(
+            (row_med[ok] - (row_low[ok] + z_low * row_sig[ok])) / row_sig[ok]
+        )) if ok.sum() > 10 else 0.0
+
+        # 汙染小就用中位數，汙染大才換低百分位。
+        #
+        # 為什麼不固定用低百分位：它的低估量正比於該列的 σ，而 σ 在延展發射
+        # 填滿視野時會隨位置大幅變化 (NGC 5134 實測單一切片內 σ 從 0.14 到
+        # 0.645)，於是憑空生出一道跟星系形狀相關的梯度。Stage 3 每張圖只解一個
+        # 純量 offset，修不掉切片內部的梯度，拼接處就露出階梯。
+        # 詳見 config.DESTRIPE_CONTAM_THRESHOLD。
+        use_low = contam > DESTRIPE_CONTAM_THRESHOLD
+        row_offset = row_low if use_low else row_med
+
+        for row_idx in range(n_rows):
+            if np.isfinite(row_offset[row_idx]):
+                sci_data[row_idx, :] -= row_offset[row_idx]
 
         hdul[0].header['DESTRIPE'] = (True, 'Advanced 1/f destriping applied (Single Amp)') # type: ignore
         hdul[0].header['DSTRPMET'] = (stripe if stripe is not None else -1.0,
-                                      'residual row-striping metric (MAD)') # type: ignore
-        hdul[0].header['DSTRPPCT'] = (DESTRIPE_ROW_PERCENTILE, 'row offset percentile used') # type: ignore
+                                      'residual row-striping metric (normalised)') # type: ignore
+        hdul[0].header['DSTRPCON'] = (contam, 'contamination indicator (med-corrected pctile)/sigma') # type: ignore
+        hdul[0].header['DSTRPEST'] = ('pct%g' % DESTRIPE_ROW_PERCENTILE if use_low else 'median',
+                                      'row offset estimator chosen') # type: ignore
         hdul[0].header['DSTRPEP'] = (used_ep, 'Background2D exclude_percentile used (-1=flat)') # type: ignore
         hdul.flush()
 
