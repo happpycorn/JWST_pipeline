@@ -400,6 +400,226 @@ F200W/F277W/F356W 之後跑 Stage 1&2 會自動套用。**但這個修法只影�
   裁掉的上下兩塊，保留的 80 個全是 nrcb1-4。這是 dither 設計加裁切範圍的
   必然結果，不是 bug。
 
+## L483 背景不平：吃星雲問題的完整解剖 + skyloop 探索 — 進行中，2026-09-06
+
+這是「逐行 1/f 修正」那一節的延續。換到 L483（Proposal 6785，原恆星雙極流/反射
+星雲）後，背景不平的問題比 Terzan 5 嚴重得多，因為視野裡有又大又亮的延展星雲。
+這一輪把三種修法都在真實成品上驗證過了，結論明確但沒有乾淨的通解。
+
+### 根因（這次徹底釘死了）
+
+逐列 destriping（`_destripe_single_amp_1f` 的 `offset = 該列統計量`）**分不出
+「這一列亮是因為 1/f offset」還是「因為延展星雲填滿這一列」**。污染偵測
+`DSTRPCON`（中位數與低百分位的不對稱）量的是「少數亮點把中位數往上拉」，但
+**一整列均勻塞滿星雲時統計上是對稱的，跟一整列乾淨天空長得一模一樣**，偵測器
+必然失明。鐵證：F200W `jw06785001001_02105_00005_nrcb2_amp0` 這張切片整片都在
+最亮的反射星雲上，`DSTRPCON=-0.056`（判定乾淨）、用 median 估計量，實際扣掉的
+row offset 與該列星雲亮度 corr **+0.77**，在星雲最亮處（row~750）挖出一條水平溝
+（幅度約星雲的 1.7%）。**這不是數值爆炸，是系統性吃星雲**——而且因為是系統性的
+（每張都在亮處扣），dither 平均壓不掉，直接進成品變成矩形階梯。
+
+### 三種修法在真實成品上的對照（單一 band 各重跑，不動主 pipeline）
+
+驗證方法論（**重要，這次學到的**）：逐切片「offset↔該列亮度相關」這個 proxy
+**會誤導**——它只盯「有沒有吃星雲」一種失效模式。真正的判準是**疊出成品用眼睛
+看**（使用者本來就檢視成品）。proxy 說高通最好，成品圖說高通最爛。以成品為準。
+
+1. **baseline（現行，`DESTRIPE_HIGHPASS_ROWS=0`）**：完整扣列 offset → 沒縱條紋，
+   但吃星雲。弱天體 band 幾乎無感，強天體 band 矩形階梯明顯。
+2. **沿 y 高通（`DESTRIPE_HIGHPASS_ROWS=7`，已否決）**：只扣列間高頻、保留低頻。
+   想法是「1/f 列間不相關（高頻）、星雲高度相關（低頻）」。但**低頻裡同時裝了
+   星雲亮度（不想扣）和真實的 1/f 慢漂移（想扣）**，一刀切兩個一起留下 → 在乾淨
+   amp 上殘留 per-row 低頻 1/f，投影後轉成明顯**縱向條紋**（detector 座標下高通
+   改的東西是純水平 per-row 結構，row-profile std 是 col 的~1000 倍；長條投影
+   轉~90° 就成縱條紋）。F115W 成品實測高通版整片縱條紋，比 baseline 明顯更差。
+   config 已改回 0 並在該處註解記錄原因。
+3. **skyloop（`core/skyloop.py`，Stage 3.5，方向正確但未接線）**：先把疊好的
+   coadd 反投影回切片、扣掉當天體模型，residual 就只剩 1/f + 雜訊，這時取**完整**
+   逐列中位數當 offset → 條紋全扣（含低頻）又不吃星雲。這是唯一在原理上能同時
+   拿到「梯度好 + 沒條紋」的架構，因為它不依賴「對填滿視野的天體必然失明」的
+   單片列內統計。
+
+### 各 band 結果：skyloop 效果與天體強度成反比
+
+| Band | 天體 | baseline 吃星雲 corr | skyloop 單跑後 corr | 成品 |
+|---|---|---|---|---|
+| F115W | 弱寬帶 | ~0.32 | **0.17** | ✅ 消條紋（勝高通）、不吃星雲；vs baseline 進步小（本來就乾淨）|
+| F200W | 強寬帶反射 | 高 | 0.46 | ⚠️ 背景幾乎沒變（改 1.06%），矩形塊還在 |
+| F187N | 強窄帶 Paschen-α | **0.89** | 0.53 | ⚠️ 幾乎沒變（改 1.81%），矩形塊還在 |
+
+skyloop 單跑對強天體不夠，因為它的模型是用「被系統性吃壞」的 baseline 切片疊的，
+扣了也扣不乾淨。
+
+### skyloop 迭代（F200W，3 輪）：全體改善但強切片過修，無單一最佳次數
+
+迭代法：每輪都從**原始 baseline 切片**重算，只換模型（用上一輪 skyloop coadd，
+模型越來越乾淨）。
+
+| | 全體殘差 corr 中位 | amp0（那張 all-nebula）corr |
+|---|---|---|
+| iter1 | 0.463 | **-0.024**（≈完美修好）|
+| iter2 | 0.387 | -0.204 |
+| iter3 | 0.329 | -0.289（過修，負相關＝亮處加太多）|
+
+**關鍵發現：沒有單一迭代次數對所有切片都最佳。** 強星雲的 amp0 在 iter1 就修好、
+iter2/3 反而矯枉過正；全體平均要更多輪才降，但強切片已經過修。而且**矩形塊沒隨
+迭代變平**——支持一個尚未驗證的假設：那些塊有相當一部分不是 destriping 吃出來的，
+而是 **Stage 3 `graph_bg_matcher` 在發射填滿的場配不準造成的整塊 DC offset**
+（呼應 Terzan 5 那節「待辦 #3」F187N 背景不平的兩個嫌疑點）。skyloop 只動
+per-row，碰不到那個。
+
+### 建議與待辦
+
+- **skyloop 值得正式接成 Stage 3.5**，用 **1 輪**（iter1 就修好最糟的切片、又不
+  過修，是最穩的操作點）。目前完全靠臨時腳本手動跑，`main.py` 沒接線。
+  - 若要接線：位置在 `run_stage_3` 疊出第一版 coadd 之後，對每張 tweakreg 切片
+    套 `refine_one_slice`（模型=該 coadd）、重疊一次。`_custom_median_coadd` 可
+    直接餵校正後的切片清單，不必重跑 TweakReg。
+- **剩下的矩形塊要另闢戰場查 `graph_bg_matcher`**（是不是 bg-matching 的鍋），
+  這是跟 skyloop 正交的問題。
+- **對齊後產品是 0 不是 NaN**（見 Stage 5 那節）：算背景統計要明確排除 0，
+  `np.isfinite` 不夠。04_stage3 的 coadd 仍是 NaN，這點要看是哪一層產品。
+
+### 目前的實驗目錄狀態（待清理，尚未動手，需使用者點頭才刪）
+
+主 pipeline 與 `main.py` **完全沒動過**。各 band 底下多了實驗目錄：
+
+- **F115W**：`04_stage3` = **被否決的高通版**（該換回 baseline）；`04_stage3_baseline`
+  = 真 baseline；`04_stage3_skyloop` = skyloop 版
+- **F187N / F200W**：`04_stage3` = 重跑的 baseline（切片+coadd）；`04_stage3_baseline`
+  = 原本保存的 baseline coadd；`04_stage3_skyloop` = skyloop 單跑版；
+  F200W 另有 `04_stage3_iter`（迭代 iter1~3 的 coadd）
+
+恢復乾淨狀態＝把 F115W 的 `04_stage3` 換回 baseline 版、刪掉所有 `_baseline`
+`_skyloop` `_iter` 實驗目錄。
+
+### 遮罩式 destriping 原型驗證通過 (F200W 全 band) + 官方方法對照 — 2026-09-07
+
+延續上面。針對「吃星雲」提出並驗證了一個修法，同時查清楚它跟官方做法的關係。
+
+#### 提出的修法：mosaic 驅動的遮罩式 destriping
+
+洞見：skyloop 壞在「模型振幅」(相減 -> 過扣/欠扣/迭代震盪)。但我們**不需要模型的
+準確亮度，只需要它告訴我們「哪裡是天體」**。所以不要拿反投影 coadd 去『減』，而是
+拿它去『遮』：逐列 offset 只從**天空像素** (非天體、非星) 算；天體填滿的列用鄰列
+內插；整片天空太少的 amp 直接**跳過、信 refpix**。遮罩是二元判斷 (有沒有天體)，對
+模型振幅免疫，所以沒有 skyloop 的過修問題。
+
+全域天空門檻是關鍵：`天體 = 反投影mosaic > 全域天空 + 3σ`，全域天空從**整張
+mosaic** 的低百分位估 (不能用單 amp 局部——填滿星雲的 amp 局部沒天空可參考，第一版
+原型就是栽在這，改全域才生效)。
+
+驗證 (F200W)：
+- 單片極端案例 (那張 100% 星雲的 amp0)：吃星雲 corr **+0.77 → +0.04**。
+- 全 band 三版對照 (忠實作法：destriping 全關疊一版 no-destripe 當共同基準與遮罩
+  來源，再分別套 baseline 與 masked)：masked 的 1/f 條紋指標 = baseline (都比
+  no-destripe 乾淨)、而 masked−baseline 在亮星雲帶是正的紅塊 (被吃的溝還回來了)。
+  **同時做到去 1/f + 不吃星雲，且單趟確定性、無震盪。**
+- 但 masked−baseline 仍是**塊狀**，再次證實矩形塊有一大部分是 Stage 3
+  `graph_bg_matcher` 的鍋 (跟 destriping 正交，另一個戰場)。
+
+邊界 (使用者追問「雲氣填滿畫面怎麼辦」)：遮罩仍假設「畫面裡有一些真天空當錨點」。
+真的填滿 -> 全域門檻失效 -> 每列被遮 -> 觸發 SKIP -> 退回 refpix，**而這正是對的**
+(科學像素裡沒 1/f 資訊時，refpix 是光路外的硬體參考，不需要天空)。真正能對付填滿
+的是**dither** (天體固定、1/f 每次曝光隨機 -> 疊合分離)，也就是 skyloop 那條，但要
+加阻尼。理想 Stage 3.5 = 依「該切片天空像素 / dither 覆蓋」自動選路：有天空用遮罩、
+填滿用模型相減(+阻尼)、皆無則 SKIP 信 refpix。
+
+#### 跟官方做法的對照 (查了 jwst 1.20.2 原始碼 + JDox)
+
+**我們不是在發明輪子——baseline destriper 幾乎就是官方 `clean_flicker_noise` 的手工
+版**，連侷限都一樣：
+
+- 官方 1/f 處理三層：`refpix` (Detector1 預設開，參考像素、粗但不受光污染) ->
+  `clean_flicker_noise` (預設關，殘留 1/f 主力) -> 塞不動時的 `fft`/NSClean。
+- `clean_flicker_noise` 的 `median` 法 (`median_clean`)：`SigmaClip(n_sigma=2)` 遮源
+  + `Background2D` 壓大尺度 + 逐列/欄遮罩後中位數 + `fit_by_channel` (逐 amp)。這
+  **就是** baseline destriper 在做的事。其演算法**直接源自 Chris Willott 的
+  `image1overf`** (CEERS 開發)。
+- **官方自己承認了我們的「吃星雲」**：image1overf 的官方描述——「performs well on
+  sparse star fields. **However, since it measures and subtracts the 2-D
+  background, fuller fields are left oversubtracted.**」越滿的場越過扣，是公認的已知
+  侷限，不是我們的 bug。
+- **官方逃生口 = `user_mask` 參數** (「easiest to save the mask output from a default
+  run and modify it」)。官方把「怎麼生這個 mask」留給使用者，因為 stage1 時還沒有
+  mosaic。**我們的 mosaic 驅動遮罩，本質上就是這個 `user_mask` 的升級版**——用多
+  曝光疊出來的圖生遮罩，比單張 source detection 更能圈住平滑延展發射。
+- 填滿視野的官方備案是 `fft`/NSClean (傅立葉 + 參考像素，不靠科學像素的天空)。
+
+官方文件連結：
+- NIRCam 1/f Noise Removal Methods:
+  https://jwst-docs.stsci.edu/known-issues/nircam-known-issues/nircam-1-f-noise-removal-methods
+- 1/f Noise (總頁): https://jwst-docs.stsci.edu/known-issues/1-f-noise
+- clean_flicker_noise pipeline 文件:
+  https://jwst-pipeline.readthedocs.io/en/latest/jwst/clean_flicker_noise/main.html
+- (JDox 是 JS 動態站，WebFetch 只拿得到導覽；本文內容是從搜尋摘要 + 可抓取的
+  pipeline 文件查證的。)
+
+#### 落地方向
+
+與其自己維護 destriper，**可以評估直接改用官方 `clean_flicker_noise` + 餵 mosaic
+mask (`user_mask`)**——站在官方維護的實作上，只補「用 mosaic 生更好的遮罩」這一塊。
+或維持自製、把上面的「遮罩式 + 三條路自動選路」接成 Stage 3.5。兩條都比現行的盲目
+逐列中位數好。
+
+### ★ 1/f 去條紋定案：SIRS + self-blur 三層堆疊 — 已接進 pipeline，2026-09-07
+
+經過 L483 一整輪調查 (上面幾節)，使用者在 Siril 上確認、定案成標準方法。核心
+原則：**三層全部不吃星雲、不製造結構缺陷**，寧可留輕微條紋也不要吃掉延展發射。
+
+```
+1. refpix: median → SIRS       源頭, 只碰參考像素(光路外), 不可能吃星雲, 多扣~26%
+2. Stage-1 逐列 destriping: 關  (舊的 image1overf 手工版, 對延展發射過扣)
+3. Stage 3.5: self-blur σ64     成品前收高頻殘留, 自身模糊當場景模型(零 mismatch)
+   ~500px 殘留寬起伏 = 1/f 與星雲尺度重疊的根本極限 → 留給 Siril 後製
+```
+
+#### 為什麼是這三個 (其他都試過且否決)
+
+- **baseline (image1overf 手工版)**：對填滿星雲的 amp 必然過扣 (STScI 官方也記
+  「fuller fields are left oversubtracted」)。
+- **高通**：在乾淨 amp 上製造縱條紋 (低頻列 offset 含真實 1/f)。
+- **masked (mosaic 遮罩)**：不吃星雲，但填滿的亮列沒天空可算、1/f 留著。
+- **method E (全寬+per-amp殘差+mask)**：解了 amp 接縫 (per-amp 對延展發射會在
+  星雲/天空交界跳接縫)，但沒解「亮列底下 1/f」。
+- **skyloop (反投影 mosaic 相減)**：模型對不齊單張切片 (PSF 變寬+配準)，殘差被
+  mismatch 主導，實測只消 ~5% 條紋、等於白做。
+- **SIRS**：唯一「在源頭、用參考像素、絕對安全」的槓桿。single-rate 天空區實測
+  median 0.01582 → sirs 0.01171 (−26%)。參考檔 sirskernel CRDS 快取已有。
+- **self-blur**：`residual = 切片 − 高斯模糊(切片)`；`offset[列]=median(residual[列])`；
+  `切片 −= offset`。σ 是條紋寬度截止 (單張實測 σ30 收61% / σ64 收83% / σ100 收89%，
+  吃星雲 corr 0.40→0.44)。全寬 (拼回 4 amp) 避免 per-amp 接縫。使用者驗證 σ64
+  「效果很好」。
+
+**重要教訓**：全程「逐切片 offset↔亮度相關」與「欄中位數條紋指標」這兩個 proxy
+一路低估真實效果，多次與 Siril 目視相反。**一律以使用者 Siril 目視為準。**
+
+#### 已改動的程式碼 (main.py 這次真的動了)
+
+- `config.py`：新增 `REFPIX_ALGORITHM="sirs"`、`DESTRIPE_STAGE1_ENABLED=False`、
+  `SELFBLUR_ENABLED=True`、`SELFBLUR_SIGMA=64.0`、`SELFBLUR_MIN_ROW_PIX=30`。
+- `core/pipeline12.py`：Detector1 設 `pipe1.refpix.refpix_algorithm=REFPIX_ALGORITHM`；
+  `_split_rate_into_amps` 的 `_destripe_single_amp_1f` 呼叫改成依
+  `DESTRIPE_STAGE1_ENABLED` 開關 (預設關)。
+- `core/destripe_selfblur.py`：新模組，`run_selfblur_refine(target, task)`。
+- `main.py`：步驟 C (run_stage_3) 之後、解捲積之前，加步驟 C.5 呼叫
+  `run_selfblur_refine`。
+
+#### 進度與尚未做的事 (2026-09-07 更新)
+
+- **L483 全 6 個 band 已用新標準重跑完** (F115W/F187N/F200W/F335M/F444W/
+  F444W;F470N)，成品都在各自的 `04_stage3`。F115W 先單跑驗證過端到端 (self-blur
+  確實被 `main.py` 流程呼叫、成品正常無假影)，其餘 4 band 接著批次跑完。舊成品暫存
+  在各 band 的 `04_stage3_OLD`(_baseline)，確認後可清。
+- **destriping 側已全數修好**，但 **F187N (及其他發射填滿的窄帶) 的大尺度背景仍有
+  矩形塊**。實測確認那是 **Stage 3 `graph_bg_matcher` 的逐 tile DC offset** (呼應
+  N159 待辦 #3)，跟 destriping 正交，新標準沒碰。這是下一個戰場。
+- **下游還是舊的**：`05_Aligned` (跨波段對齊) 與 `Output` 的 tif 是舊方法產的，
+  全 band 上新標準後要重跑 `run_alignment_job.py` + 在 Siril 重出 tif 才一致。
+- **deconv 這輪略過** (只重跑到 04_stage3 coadd)。要新的 05_deconv 得再對各 band
+  跑一次 (main.py 的步驟 D，或 run_deconv.py)。
+- 實驗目錄與 53GB trash 已清，工作區每 band 單一 `04_stage3` (+ 暫存的 `_OLD`)。
+
 ## 環境上的注意事項
 
 - 本機是 WSL2，跑在使用者的 Windows 遊戲主機上，共用 CPU 與實體磁碟；`ROOT_DIR` 位於 `/mnt/c`（9p mount，會穿過 Windows 檔案系統）。使用者玩遊戲時整條管線都會變慢。

@@ -271,6 +271,64 @@ DESTRIPE_ROW_PERCENTILE = 20.0
 # DSTRPCON 與 DSTRPEST 確認選對了估計量。
 DESTRIPE_CONTAM_THRESHOLD = 0.05
 
+# 逐列 offset 沿 y 的高通窗口 (列數，0 或 1 代表關閉)。
+#
+# 逐列統計分不出「這一列亮是因為 1/f offset」還是「因為延展天體在這裡比較
+# 亮」—— SigmaClip 遮的是離群值，遮不到平滑的星系/星雲。NGC 5134 實測逐列
+# offset 與該列亮度的相關高達 +0.72，等於一列一列把星系的光扣掉；每個 amp
+# 切片扣掉的量不同，拼起來就成了背景上的矩形階梯 (使用者形容「背景完全不
+# 平」)。實測天空起伏標準差從不做 destriping 的 26.3% 惡化到 47.4%。
+#
+# 但完全不做也不行，1/f 條紋會很明顯。解法是利用兩者在 y 方向的頻率差異：
+# 1/f 列與列之間不相關 (高頻)，延展天體高度相關 (低頻)，對逐列 offset 序列
+# 做高通就能分離。
+#
+# 窗口大小的取捨 (NGC 5134 F150W 實測，括號內為 1/f 訊號保留率)：
+#   關閉  相關 0.721   列間跳動 0.0606 (基準)
+#   w3    相關 0.212   列間跳動 0.0425 (70%)  ← 解耦最好但削掉三成 1/f
+#   w5    相關 0.272   列間跳動 0.0558 (92%)
+#   w7    相關 0.299   列間跳動 0.0594 (98%)  ← 採用
+#   w9    相關 0.317   列間跳動 0.0610 (100%)
+# 窗口越小越能濾掉星系，但 1/f 本身就是列間變化，窗口太小會連它一起濾掉。
+#
+# ⚠️ 這只是部分解，殘留相關約 0.30 代表仍有星系被扣掉。緊緻目標 (球狀星團)
+# 沒有這個問題，高通對它們的代價也很小 (只損失沿 y 緩慢漂移的 1/f，而那本來
+# 就由 Stage 3 的背景配對負責)。
+DESTRIPE_HIGHPASS_ROWS = 0   # 關閉。實測 L483 F115W 全波段 A/B：高通反而在成品上引入
+                             # 明顯縱向 banding (低頻列 offset 其實在移除真實的緩慢 1/f
+                             # 漂移，濾掉它每個 amp 就殘留不同的縱向梯度，Stage 3 背景配對
+                             # 只給純量、修不掉片內縱向梯度)。逐切片 offset↔亮度相關這個
+                             # proxy 說高通好，但成品圖說 baseline 好 —— 以成品為準。
+
+# Stage 3.5 (core/skyloop.py)：一列至少要有這麼多可用像素，才拿它算 offset。
+# 不足的列用鄰列內插補回來 —— 1/f 沿 y 是連續的，內插遠比整列不修正好。
+SKYLOOP_MIN_ROW_PIX = 20
+
+# ============ 1/f 去條紋的標準堆疊 (L483 調查後定案，2026-09-07) ============
+# 三層，全部不吃星雲、不製造結構缺陷。完整推導見 NOTES.md。
+#
+# 1) refpix 用 SIRS：Detector1 的 refpix 從預設 "median" 換成 "sirs"
+#    (Simple Improved Reference Subtraction)。只碰光路外的參考像素，結構上
+#    不可能吃星雲，實測比 median 在源頭多扣 ~26% 的殘留 1/f。參考檔 sirskernel
+#    CRDS 快取已有。
+REFPIX_ALGORITHM = "sirs"
+#
+# 2) 關閉舊的 Stage-1 逐列 destriping (core/pipeline12._destripe_single_amp_1f)。
+#    它是官方 image1overf / clean_flicker_noise 的手工版，對延展發射會過扣
+#    (「fuller fields are left oversubtracted」是 STScI 自己記的已知侷限)。
+#    改由 Stage 3.5 的 self-blur 取代。
+DESTRIPE_STAGE1_ENABLED = False
+#
+# 3) Stage 3.5 self-blur (core/destripe_selfblur.py)：Stage 3 疊完後，把每個
+#    detector 的 4 個 amp 拼回整張、用「自身的 2D 高斯模糊」當平滑場景模型
+#    (雙邊、零 PSF/配準 mismatch)，殘差逐列中位數 = 高頻 1/f，全寬扣掉、拆回、
+#    重疊。SIGMA 設條紋寬度的截止：越大收越寬的條紋，但太大會開始吃 ~同尺度的
+#    星雲。實測 σ64 收 83% 又幾乎不吃 (單張 corr 0.40→0.43)。~500px 的殘留寬
+#    起伏是 1/f 與星雲尺度重疊的根本極限，留給 Siril 後製。
+SELFBLUR_ENABLED = True
+SELFBLUR_SIGMA = 64.0
+SELFBLUR_MIN_ROW_PIX = 30
+
 # 壞點修復參數
 GAUSSIAN_KERNEL_STDDEV = 5
 

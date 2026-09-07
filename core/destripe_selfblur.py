@@ -1,0 +1,132 @@
+"""
+Stage 3.5：self-blur 去條紋。
+
+── 為什麼是這個做法 ─────────────────────────────────────────────
+
+Stage-1 的逐列 destriping (image1overf 手工版) 對延展發射會過扣星雲
+(STScI 自己記的已知侷限「fuller fields are left oversubtracted」)。skyloop
+那種「反投影 mosaic 當模型相減」對不齊單張切片 (PSF 變寬 + 配準誤差)，殘差被
+mismatch 主導、幾乎沒用。
+
+self-blur 換個角度：真實場景是平滑的，1/f 是逐列的加性條紋。所以直接用
+「切片自己的 2D 高斯模糊」當平滑場景模型 —— 它跟切片完美同解析度、零 mismatch，
+又天生雙邊 (亮星雲、暗雲都會跟)。
+
+  residual = 切片 − blur(切片)      # 露出高頻 1/f (+殘星)
+  offset[列] = median(residual[列])  # 全寬逐列, 只吃「沿列不變」的成分 = 1/f
+  切片[列] -= offset[列]             # 只扣條紋; 場景/低頻/pedestal 全留
+
+SIGMA 是「條紋寬度的截止」：比它窄的條紋進 residual 被扣掉，比它寬的被 blur
+跟著跑、留下。太大會開始把 ~同尺度的星雲糊進 bg → 逐列中位數吃到星雲。實測
+σ64 收 83% 又幾乎不吃。~500px 的殘留寬起伏是 1/f 與星雲尺度重疊的根本極限。
+
+── 為什麼全寬 (拼回 4 個 amp) ───────────────────────────────────
+
+逐 amp 各自算 offset，在星雲/天空交界會因「差別性吃星雲」跳出 amp 邊界接縫
+(官方也警告 channel-based 對延展發射不好)。全寬用整列 2048 的天空估共模就沒有
+這個接縫。所以先把一個 detector 的 4 個 amp 拼回 2048 寬、做完再拆回。
+"""
+import re
+import glob
+import shutil
+import warnings
+from pathlib import Path
+from collections import defaultdict
+
+import numpy as np
+from astropy.io import fits
+from astropy.stats import SigmaClip
+from scipy.ndimage import gaussian_filter
+
+from core.mosaic import _custom_median_coadd
+
+try:
+    from config import ROOT_DIR, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX
+except ImportError:
+    ROOT_DIR = Path("./")
+    SELFBLUR_SIGMA = 64.0
+    SELFBLUR_MIN_ROW_PIX = 30
+
+
+def _nan_aware_blur(img, mask, sigma):
+    """遮掉 mask 後做 nan-aware 高斯模糊 (被遮處用鄰近有效值填)。"""
+    good = (~mask) & np.isfinite(img)
+    num = gaussian_filter(np.where(good, img, 0.0).astype(np.float32), sigma, mode="nearest")
+    den = gaussian_filter(good.astype(np.float32), sigma, mode="nearest")
+    return num / np.where(den > 1e-6, den, np.nan)
+
+
+def _selfblur_offsets(full, bad, sigma, min_pix):
+    """對整張算 self-blur 的逐列 offset。回傳 (offset 陣列,)。"""
+    bg = _nan_aware_blur(full, bad, sigma)
+    residual = full - bg
+    ny = full.shape[0]
+    off = np.full(ny, np.nan)
+    for r in range(ny):
+        v = residual[r][~bad[r]]
+        v = v[np.isfinite(v)]
+        if v.size >= min_pix:
+            off[r] = np.median(v)
+    valid = np.isfinite(off)
+    if valid.sum() > 10:
+        idx = np.arange(ny)
+        return np.interp(idx, idx[valid], off[valid])
+    return np.zeros(ny)   # 整片幾乎沒天空 -> 不修 (交給別層)
+
+
+def _process_detector(amp_paths: dict, sigma, min_pix):
+    """把一個 detector 的多個 amp 拼回整張、self-blur、拆回寫入 (in place)。"""
+    idxs = sorted(amp_paths)
+    arrs, hdrs = {}, {}
+    for i in idxs:
+        with fits.open(amp_paths[i]) as h:
+            arrs[i] = h[1].data.astype(np.float32)
+    w = arrs[idxs[0]].shape[1]
+    ny = arrs[idxs[0]].shape[0]
+    full = np.concatenate([arrs[i] for i in idxs], axis=1)   # 2048 寬 (或 MIRI 單片)
+    star = SigmaClip(sigma=3.0)(full).mask
+    bad = star | ~np.isfinite(full)
+    off = _selfblur_offsets(full, bad, sigma, min_pix)
+    full = full - off[:, None]
+    # 拆回寫入
+    for k, i in enumerate(idxs):
+        with fits.open(amp_paths[i], mode="update") as h:
+            h[1].data = full[:, k*w:(k+1)*w].astype(h[1].data.dtype)
+            h.flush()
+
+
+def run_selfblur_refine(target: str, task: dict):
+    """
+    Stage 3.5 總管：對 Stage 3 產出的 tweakreg 切片套 self-blur 去條紋、重疊。
+    直接覆寫 04_stage3 的切片與疊合成品。
+    """
+    filt = task.get("filter", "Unknown")
+    s3_dir = Path(ROOT_DIR) / target / filt / "04_stage3"
+    coadd_path = str(s3_dir / f"{target}_{filt}_final_i2d.fits")
+
+    slices = sorted(glob.glob(str(s3_dir / "*_tweakreg.fits")))
+    if not slices:
+        print(f"    ⏭️ {s3_dir} 找不到 _tweakreg.fits，跳過 self-blur。")
+        return
+
+    # 依 detector 分組 (NIRCam 每組 4 amp; 非 NIRCam 無 _ampN → 各自成組)
+    groups = defaultdict(dict)
+    for p in slices:
+        name = Path(p).name
+        m = re.match(r"(.+)_amp([0-9])_tweakreg\.fits", name)
+        if m:
+            groups[m.group(1)][int(m.group(2))] = p
+        else:
+            groups[name][0] = p
+
+    print(f"    🧹 Stage 3.5 self-blur 去條紋 (σ={SELFBLUR_SIGMA})："
+          f"{len(groups)} 個 detector 群組...")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for key, amp_paths in groups.items():
+            _process_detector(amp_paths, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX)
+
+        # 重疊 (覆寫既有成品)
+        print("    🔁 self-blur 後重新疊合...")
+        _custom_median_coadd(slices, coadd_path, s3_dir, {})
+    print(f"    ✅ self-blur 完成，成品已更新: {Path(coadd_path).name}")

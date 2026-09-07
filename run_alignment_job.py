@@ -25,10 +25,22 @@ import config  # noqa: F401
 
 from core.alignment import run_alignment
 
-TARGET = "Proposal 5114"
+
+def _load_target(json_path="pipeline_tasks.json"):
+    """目標從 pipeline_tasks.json 動態讀取，不寫死 —— 寫死會隨換目標過期。"""
+    import json
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            return json.load(f).get("target")
+    except Exception:
+        return None
 
 
 def main():
+    TARGET = _load_target()
+    if not TARGET:
+        print("❌ pipeline_tasks.json 讀不到 target，無法對齊。")
+        return 1
     base = Path(config.ROOT_DIR) / TARGET
 
     # 刻意不寫死波段數量：改成「凡是有 04_stage3 目錄的波段，就該有成品」。

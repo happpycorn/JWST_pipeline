@@ -6,6 +6,7 @@ from tqdm import tqdm
 from astropy.io import fits
 from astropy.stats import SigmaClip, mad_std
 from scipy.stats import norm
+from scipy.ndimage import median_filter
 from jwst import datamodels
 
 from jwst.pipeline import Detector1Pipeline, Image2Pipeline
@@ -17,7 +18,7 @@ from photutils.background import Background2D, MedianBackground
 # 關閉 JWST pipeline 囉嗦的日誌，保持畫面乾淨
 logging.getLogger("stpipe").setLevel(logging.ERROR)
 
-try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES, MIN_VALID_BOX_FRAC, DESTRIPE_STRIPE_THRESHOLD, DESTRIPE_ROW_PERCENTILE, DESTRIPE_CONTAM_THRESHOLD
+try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES, MIN_VALID_BOX_FRAC, DESTRIPE_STRIPE_THRESHOLD, DESTRIPE_ROW_PERCENTILE, DESTRIPE_CONTAM_THRESHOLD, DESTRIPE_HIGHPASS_ROWS, REFPIX_ALGORITHM, DESTRIPE_STAGE1_ENABLED
 except ImportError:
     ROOT_DIR = Path("./")
     PIPELINE_MAX_WORKERS = 3
@@ -26,6 +27,9 @@ except ImportError:
     DESTRIPE_STRIPE_THRESHOLD = 0.070
     DESTRIPE_ROW_PERCENTILE = 20.0
     DESTRIPE_CONTAM_THRESHOLD = 0.05
+    DESTRIPE_HIGHPASS_ROWS = 7
+    REFPIX_ALGORITHM = "sirs"
+    DESTRIPE_STAGE1_ENABLED = False
     MAX_THREADS = "8"
 
 def _measure_row_striping(sci_data, star_mask):
@@ -181,6 +185,24 @@ def _destripe_single_amp_1f(fits_path: Path):
         use_low = contam > DESTRIPE_CONTAM_THRESHOLD
         row_offset = row_low if use_low else row_med
 
+        # 沿 y 高通：把「星系那種平滑變化」濾掉，只留「1/f 那種列間跳動」。
+        #
+        # 逐列統計沒辦法分辨「這一列比較亮是因為 1/f offset」還是「因為星系在
+        # 這裡比較亮」—— SigmaClip 遮的是離群值，遮不到平滑的延展天體，於是
+        # 星系被一列一列扣掉 (NGC 5134 實測 offset 與該列亮度相關 +0.72)，每個
+        # amp 切片扣掉的量不同，拼起來就是背景上的矩形階梯。
+        # 兩者在 y 方向的頻率不同：1/f 列與列之間不相關，星系高度相關。對逐列
+        # offset 序列做高通就能分離。實測相關從 0.72 降到 0.30，而列間跳動
+        # (真正的 1/f 訊號) 保留 98%。
+        # 詳見 config.DESTRIPE_HIGHPASS_ROWS。
+        if DESTRIPE_HIGHPASS_ROWS and DESTRIPE_HIGHPASS_ROWS > 1:
+            valid = np.isfinite(row_offset)
+            if valid.sum() > 10:
+                idx = np.arange(n_rows)
+                filled = np.interp(idx, idx[valid], row_offset[valid])
+                smooth = median_filter(filled, size=int(DESTRIPE_HIGHPASS_ROWS), mode='nearest')
+                row_offset = np.where(valid, filled - smooth, np.nan)
+
         for row_idx in range(n_rows):
             if np.isfinite(row_offset[row_idx]):
                 sci_data[row_idx, :] -= row_offset[row_idx]
@@ -191,6 +213,7 @@ def _destripe_single_amp_1f(fits_path: Path):
         hdul[0].header['DSTRPCON'] = (contam, 'contamination indicator (med-corrected pctile)/sigma') # type: ignore
         hdul[0].header['DSTRPEST'] = ('pct%g' % DESTRIPE_ROW_PERCENTILE if use_low else 'median',
                                       'row offset estimator chosen') # type: ignore
+        hdul[0].header['DSTRPHP'] = (DESTRIPE_HIGHPASS_ROWS, 'row-direction high-pass window (0=off)') # type: ignore
         hdul[0].header['DSTRPEP'] = (used_ep, 'Background2D exclude_percentile used (-1=flat)') # type: ignore
         hdul.flush()
 
@@ -240,8 +263,11 @@ def _split_rate_into_amps(rate_path: Path) -> list[Path]:
             new_path = rate_path.parent / new_name
             slice_model.save(str(new_path))
             
-            # 🌟 獨立執行 1/f 除噪
-            _destripe_single_amp_1f(new_path)
+            # 🌟 舊的 Stage-1 逐列 1/f 除噪 (image1overf 手工版，對延展發射會過扣)。
+            # 標準流程已改由 Stage 3.5 self-blur 取代，預設關閉。詳見
+            # config.DESTRIPE_STAGE1_ENABLED 與 NOTES.md。
+            if DESTRIPE_STAGE1_ENABLED:
+                _destripe_single_amp_1f(new_path)
             
             split_paths.append(new_path)
             
@@ -287,6 +313,9 @@ def _process_single_exposure(f_path: str, s1_dir: str, s2_dir: str) -> str:
         pipe1.output_dir = str(s1_dir) # type: ignore
         pipe1.save_results = True
         pipe1.jump.maximum_cores = 'none' # type: ignore
+        # refpix 用 SIRS 而非預設 median：只碰參考像素、不吃星雲，在源頭多扣
+        # ~26% 的殘留 1/f。詳見 config.REFPIX_ALGORITHM 與 NOTES.md。
+        pipe1.refpix.refpix_algorithm = REFPIX_ALGORITHM # type: ignore
         pipe1.run(f_path)
 
     # --- 🔪 攔截點：實體切塊與各自 1/f 除噪 ---

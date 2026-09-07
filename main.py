@@ -11,6 +11,7 @@ import config  # noqa: F401
 from core.downloader import download_uncal_data
 from core.pipeline12 import run_stages_1_and_2
 from core.mosaic import run_stage_3
+from core.destripe_selfblur import run_selfblur_refine
 from core.deconv import make_theoretical_psf, run_deconv
 from core.cleanup import cleanup_band
 
@@ -95,6 +96,16 @@ def run_main():
         
         # 步驟 C: 客製化 Stage 3 (TweakReg 寬容對齊 + 中位數畫布疊合)
         run_stage_3(target, task)
+
+        # 步驟 C.5: Stage 3.5 self-blur 去條紋 (標準 1/f 堆疊的第三層；
+        # SIRS 在 Detector1 顧源頭，這裡收成品前的高頻殘留)。刻意放在解捲積
+        # 之前 —— 解捲積吃的是這一步更新後的成品。詳見 core/destripe_selfblur.py。
+        if config.SELFBLUR_ENABLED:
+            try:
+                run_selfblur_refine(target, task)
+            except Exception as exc:
+                print(f"    ⚠️ {filt} self-blur 失敗，保留未去條紋的成品繼續: "
+                      f"{type(exc).__name__}: {exc}")
 
         # 步驟 D: 解捲積 (理論 PSF)
         # 刻意放在 Stage 3 之後、跨波段對齊之前：對齊會重投影並內插，先解捲積
