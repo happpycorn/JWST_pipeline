@@ -1,8 +1,8 @@
 """
-用 STPSF (原 WebbPSF) 產生理論 PSF，存成 FITS 供 run_deconv.py 使用。
+用 STPSF (原 WebbPSF) 產生理論 PSF，存成 FITS 供 scripts/run_deconv.py 使用。
 
 ⚠️ 這支腳本要用 stpsf_env 執行，不是 jwst_env：
-    STPSF_PATH=/home/corn/JWST/stpsf_data/stpsf-data stpsf_env/bin/python make_psf.py ...
+    STPSF_PATH=/home/corn/JWST/stpsf_data/stpsf-data stpsf_env/bin/python tools/make_psf.py ...
 
 原因是 stpsf 要求 numpy<2.4.0，而 jwst_env 用的是 2.4.4。裝在一起會把 numpy
 降級、連帶影響正在跑的管線，所以刻意隔成兩個環境，靠 FITS 檔當介面。

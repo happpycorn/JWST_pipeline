@@ -26,7 +26,7 @@ from astropy.stats import sigma_clip
 from reproject import reproject_interp
 from jwst import datamodels
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.graph_bg_matcher import _get_footprint, _select_matching_edges, _solve_global_offsets
 
 BAND_DIR = Path("/mnt/d/Processed_JWST_Data/Terzan 5/F277W/04_stage3")

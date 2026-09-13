@@ -19,7 +19,7 @@ import sys
 import traceback
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # ⚠️ 必須排在所有 core.* 之前：config 會設定 CRDS_PATH / CRDS_SERVER_URL。
 import config  # noqa: F401
@@ -40,6 +40,8 @@ def _split(value):
 
 def main():
     ap = argparse.ArgumentParser(description="對多波段影像做 PCA 降維")
+    ap.add_argument("-T", "--object", default=TARGET,
+                    help=f"觀測目標的資料夾名稱，留空用預設 {TARGET!r}")
     ap.add_argument("-n", "--components", type=int, default=3, help="取前幾個主成分")
     ap.add_argument("-i", "--input", default=None,
                     help="輸入目錄；絕對路徑或相對於 target。留空用 05_Aligned")
@@ -72,7 +74,7 @@ def main():
         exclude = [x for x in exclude if x.upper() != "MIRI"] + MIRI_BANDS
 
     try:
-        run_pca(TARGET, n_components=args.components, input_dir=args.input,
+        run_pca(args.object, n_components=args.components, input_dir=args.input,
                 pattern=args.pattern, out_dir=args.output,
                 normalize=args.normalize, norm_pct=args.norm_pct, nan_fill=args.nan_fill,
                 bands=_split(args.bands), exclude=exclude, mask_pattern=args.mask_from,

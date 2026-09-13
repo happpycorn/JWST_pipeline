@@ -37,7 +37,7 @@ def deconvolve_band(target, task):
 
 def load_tasks(json_path="pipeline_tasks.json"):
     if not os.path.exists(json_path):
-        print(f"❌ 找不到 {json_path}！請先執行 `python scout.py --target 你的天體`")
+        print(f"❌ 找不到 {json_path}！請先執行 `python tools/scout.py --target 你的天體`")
         return None
         
     with open(json_path, 'r', encoding='utf-8') as f:

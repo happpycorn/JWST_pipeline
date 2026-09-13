@@ -215,7 +215,7 @@ tar xzf d.tar.gz && rm d.tar.gz
 ### 重跑方式
 
 ```bash
-jwst_env/bin/python run_alignment_job.py
+jwst_env/bin/python scripts/run_alignment_job.py
 ```
 
 會先確認每個有 `04_stage3` 目錄的波段都有成品，不足就停住不跑（缺波段跑出來的結果之後還是得整批重跑）。輸出寫進 `Proposal 5114/05_Aligned/`，**不會覆蓋 `04_stage3/*_final_i2d.fits`**。

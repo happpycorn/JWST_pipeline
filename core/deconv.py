@@ -308,7 +308,7 @@ def make_theoretical_psf(instrument, filt, match_image, out_path,
     if not data.is_dir():
         raise FileNotFoundError(f"找不到 stpsf 資料目錄 {data}")
 
-    script = Path(__file__).resolve().parent.parent / "make_psf.py"
+    script = Path(__file__).resolve().parent.parent / "tools" / "make_psf.py"
     cmd = [str(py), str(script), "--instrument", mapped, "--filter", str(filt),
            "--match", str(match_image), "-o", str(out_path),
            "--size", str(size or DECONV_PSF_SIZE),

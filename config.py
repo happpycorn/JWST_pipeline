@@ -68,6 +68,12 @@ PCA_TMP_DIR = Path("/tmp/jwst_pca_tmp")
 # 14959 × 8 B = 180 MB，加上遮罩與暫存還有很大餘裕。
 PCA_CHUNK_ROWS = 100
 
+# core/nmf.py (Spectral-Smooth NMF 解混) 的暫存與分塊列數，理由跟上面 PCA 的
+# 兩項一樣：暫存要放原生 ext4，分塊是為了大畫布塞不進 11GB 記憶體。NMF 波段
+# 數通常比 PCA 少 (只挑幾個有物理意義的濾鏡)，所以沿用同一個列數預設也夠用。
+NMF_TMP_DIR = Path("/tmp/jwst_nmf_tmp")
+NMF_CHUNK_ROWS = 200
+
 # ==========================================
 # Stage 7：解捲積
 # ==========================================
