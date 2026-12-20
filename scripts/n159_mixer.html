@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>N159 ｜ 雲氣多尺度合成</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;background:#0b1019;color:#edf1f8;font:15px system-ui,"Microsoft JhengHei",sans-serif;max-width:1480px;padding:0 18px}
+header,nav,footer,.presets{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,footer{padding:14px 0;justify-content:space-between}
+h1{margin:0;font-size:18px;letter-spacing:.06em}
+small,footer{color:#adbbce;font-size:13px}
+button,a{font:inherit;color:inherit;cursor:pointer;padding:7px 12px;border:1px solid #354051;background:#171e2a;border-radius:6px;text-decoration:none}
+button:hover,a:hover{background:#26334a}button[aria-pressed=true]{border-color:#ebbf95;background:#423331;color:#ffe0bf}
+main{display:grid;grid-template-columns:minmax(0,1fr) 245px;gap:16px;align-items:center}
+figure{margin:0;display:grid;place-items:center;background:#060a10;position:relative}
+canvas{display:block;max-width:100%;max-height:calc(100dvh - 144px);height:auto;cursor:pointer;touch-action:pan-y}
+#status{position:absolute;pointer-events:none}
+aside{display:flex;flex-direction:column;gap:20px;padding:18px 12px}
+label{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:baseline}
+output{color:#ffd2aa;font-variant-numeric:tabular-nums}
+input{grid-column:span 2;width:100%;margin:4px 0;accent-color:#edbb95;cursor:pointer}
+label small{margin-left:7px}
+p{line-height:1.65;margin:0;color:#adbbce;font-size:14px}
+#hold{user-select:none;touch-action:none}
+@media(max-width:900px){main{grid-template-columns:1fr;gap:0}aside{padding:10px 0;gap:10px}canvas{max-height:55dvh}body{padding:0 9px}button,a{font-size:13px;padding:6px 9px}header,footer{padding:8px 0}}
+</style>
+<header><h1>N159　<small>JWST 5114　／　雲氣多尺度合成</small></h1><nav aria-label="區域"></nav></header>
+<main>
+<figure><canvas aria-label="去星雲氣，點選切換增強前後"></canvas><span id="status">載入中…</span></figure>
+<aside>
+<div class="presets"><button data-p="L">L 原始</button><button data-p="O">O 細絲</button><button data-p="P">P 雲層</button></div>
+<label><span>細絲<small>層 1–3</small></span><output></output><input type="range" min="0" max="200" aria-label="細絲"></label>
+<label><span>中型紋理<small>層 4–6</small></span><output></output><input type="range" min="0" max="200" aria-label="中型紋理"></label>
+<label><span>大片雲層<small>層 7–8</small></span><output></output><input type="range" min="0" max="200" aria-label="大片雲層"></label>
+<button id="hold">切回 L 看原圖</button>
+<p>點圖或按空白鍵切換前後。100% 代表該組的基準增強量，三組都歸零就回到 L。細絲組也包含三個波段的細節。</p>
+</aside></main>
+<footer><span>去星局部　／　8 位元近似預覽　／　滑桿只影響這個頁面</span><a href="N159_compare.html">查看 M、O、P 全幅與星點 ↗</a></footer>
+<script>
+const {w,h,presets,areas}=__DATA__;
+const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
+canvas.width=w;canvas.height=h;
+const frame=ctx.createImageData(w,h), pixels=frame.data;
+const sliders=[...document.querySelectorAll('input')],labels=document.querySelectorAll('output');
+const variants=[...document.querySelectorAll('[data-p]')];
+const hold=document.querySelector('#hold'),statusText=document.querySelector('#status');
+let before=false,current=0,queued=false;
+const cache=[];
+async function unpack(encoded){
+  const raw=atob(encoded), buf=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)buf[i]=raw.charCodeAt(i);
+  const stream=new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function paint(){
+  queued=false;
+  const a=cache[current];
+  if(!a)return;
+  const [f,m,b]=sliders.map(el=>before?0:el.value/100);
+  for(let i=0,j=0;i<pixels.length;i+=4,j+=7){
+    const d=(f*(a[j+3]-128)+m*(a[j+4]-128)+b*(a[j+5]-128))/640;
+    let fac=Math.exp(.18*a[j+6]/255*Math.tanh(d/.18));
+    if(fac>1){
+      const hi=Math.max(a[j],a[j+1],a[j+2]),plus=fac-1,t=hi*plus/Math.max(255-hi,.000255);
+      fac=1+plus/Math.sqrt(1+t*t);
+    }
+    pixels[i]=a[j]*fac;pixels[i+1]=a[j+1]*fac;pixels[i+2]=a[j+2]*fac;pixels[i+3]=255;
+  }
+  ctx.putImageData(frame,0,0);
+}
+function refresh(){
+  sliders.forEach((el,i)=>labels[i].value=el.value+'%');
+  variants.forEach(btn=>btn.setAttribute('aria-pressed',String(before?btn.dataset.p==='L':presets[btn.dataset.p].every((n,i)=>Math.round(n*100)===Number(sliders[i].value)))));
+  hold.textContent=before?'回到調整後':'切回 L 看原圖';
+  if(!queued){queued=true;requestAnimationFrame(paint)}
+}
+function toggle(){before=!before;refresh()}
+hold.onclick=canvas.onclick=toggle;
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();if(!e.repeat)toggle()}
+});
+sliders.forEach(el=>el.oninput=()=>{before=false;refresh()});
+variants.forEach(btn=>btn.onclick=()=>{
+  presets[btn.dataset.p].forEach((value,i)=>sliders[i].value=Math.round(value*100));
+  before=false;refresh();
+});
+const tabs=areas.map(([name,encoded],i)=>{
+  const btn=document.createElement('button');btn.textContent=name;
+  btn.onclick=async()=>{
+    current=i;tabs.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+    if(!cache[i]){
+      ctx.clearRect(0,0,w,h);statusText.textContent='載入中…';
+      try{cache[i]=await unpack(encoded)}catch(err){statusText.textContent='請使用支援解壓縮的新版瀏覽器';throw err}
+    }
+    if(i===current){statusText.textContent='';refresh()}
+  };
+  document.querySelector('nav').append(btn);return btn;
+});
+variants[2].click();tabs[0].click();
+</script>
+</html>
