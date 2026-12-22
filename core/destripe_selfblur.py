@@ -77,10 +77,19 @@ def _selfblur_offsets(full, bad, sigma, min_pix):
 def _process_detector(amp_paths: dict, sigma, min_pix):
     """把一個 detector 的多個 amp 拼回整張、self-blur、拆回寫入 (in place)。"""
     idxs = sorted(amp_paths)
-    arrs, hdrs = {}, {}
+    arrs = {}
+    completed = []
     for i in idxs:
         with fits.open(amp_paths[i]) as h:
             arrs[i] = h[1].data.astype(np.float32)
+            completed.append(bool(h[1].header.get("SBLUR", False)))
+    if all(completed):
+        return False
+    if any(completed):
+        raise RuntimeError(
+            "同一 detector 群組只有部分切片帶 SBLUR 完成標記；"
+            "無法安全判斷哪些資料已被修改，拒絕重複校正"
+        )
     w = arrs[idxs[0]].shape[1]
     ny = arrs[idxs[0]].shape[0]
     full = np.concatenate([arrs[i] for i in idxs], axis=1)   # 2048 寬 (或 MIRI 單片)
@@ -92,7 +101,10 @@ def _process_detector(amp_paths: dict, sigma, min_pix):
     for k, i in enumerate(idxs):
         with fits.open(amp_paths[i], mode="update") as h:
             h[1].data = full[:, k*w:(k+1)*w].astype(h[1].data.dtype)
+            h[1].header["SBLUR"] = (True, "self-blur row correction complete")
+            h[1].header["SBSIGMA"] = (float(sigma), "self-blur Gaussian sigma (pixel)")
             h.flush()
+    return True
 
 
 def run_selfblur_refine(target: str, task: dict):
@@ -121,12 +133,32 @@ def run_selfblur_refine(target: str, task: dict):
 
     print(f"    🧹 Stage 3.5 self-blur 去條紋 (σ={SELFBLUR_SIGMA})："
           f"{len(groups)} 個 detector 群組...")
+    n_processed = 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for key, amp_paths in groups.items():
-            _process_detector(amp_paths, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX)
+            if _process_detector(amp_paths, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX):
+                n_processed += 1
+
+        if n_processed == 0:
+            coadd_complete = False
+            if Path(coadd_path).exists():
+                with fits.open(coadd_path) as h:
+                    ext = 'SCI' if 'SCI' in h else 0
+                    coadd_complete = bool(h[ext].header.get("SBLUR", False))
+            if coadd_complete:
+                print("    ⏭️ 全部切片與 coadd 都已有 SBLUR 完成標記，不重複校正。")
+                return False
+            print("    🔁 切片已校正但 coadd 尚未完成；從安全檢查點重新疊合。")
 
         # 重疊 (覆寫既有成品)
         print("    🔁 self-blur 後重新疊合...")
         _custom_median_coadd(slices, coadd_path, s3_dir, {})
+        with fits.open(coadd_path, mode="update") as h:
+            ext = 'SCI' if 'SCI' in h else 0
+            h[ext].header["SBLUR"] = (True, "self-blur row correction complete")
+            h[ext].header["SBSIGMA"] = (float(SELFBLUR_SIGMA),
+                                         "self-blur Gaussian sigma (pixel)")
+            h.flush()
     print(f"    ✅ self-blur 完成，成品已更新: {Path(coadd_path).name}")
+    return True

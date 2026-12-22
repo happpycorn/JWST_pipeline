@@ -46,7 +46,7 @@ try:
                         DECONV_ITERATIONS, DECONV_PSF_SIZE, DECONV_PSF_FOV)
 except ImportError:
     ROOT_DIR = Path(".")
-    PCA_TMP_DIR = Path("/tmp/jwst_pca_tmp")
+    PCA_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "pca"
     STPSF_PYTHON = Path("stpsf_env/bin/python")
     STPSF_DATA = Path("stpsf_data/stpsf-data")
     DECONV_ITERATIONS, DECONV_PSF_SIZE, DECONV_PSF_FOV = 15, 33, 4.0

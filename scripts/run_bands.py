@@ -1,17 +1,17 @@
 """
-跑指定波段的完整流程 (下載 → Stage 1&2 → Stage 3)。
+跑指定波段到 Stage 3.5 (下載 → Stage 1&2 → Stage 3 → self-blur)。
 
 沿用 pipeline_tasks.json 裡的 target 與搜尋條件，確保下載階段的查詢跟 scout
 階段完全一致；只是把要處理的 task 限縮成命令列指定的那幾個波段。
 
 用法:
-    python run_bands.py                 # 預設跑 NIRCam 長波長那 5 個
-    python run_bands.py F140M           # 只跑 F140M
-    python run_bands.py F140M F187N     # 跑指定的多個
+    jwst_env/bin/python scripts/run_bands.py F140M
+    jwst_env/bin/python scripts/run_bands.py F140M F187N
 
 長波長的像素尺度是 0.063"/px、短波長是 0.031"，同一塊天區的畫布像素數差約
 4 倍，所以短波長波段的 Stage 3 明顯比長波長貴 (實測 F115W 約 9.5 小時)。
 """
+import argparse
 import json
 import sys
 import time
@@ -27,6 +27,7 @@ import config  # noqa: F401
 from core.downloader import download_uncal_data
 from core.pipeline12 import run_stages_1_and_2
 from core.mosaic import run_stage_3
+from core.destripe_selfblur import run_selfblur_refine
 
 DEFAULT_FILTERS = ["F300M", "F335M", "F360M", "F460M", "F444W;F470N"]
 
@@ -35,8 +36,19 @@ MAX_BAND_ATTEMPTS = 3
 RETRY_WAIT_SEC = 300
 
 
-def main():
-    data = json.load(open("pipeline_tasks.json", encoding="utf-8"))
+def _parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="跑指定波段到 Stage 3.5")
+    ap.add_argument("filters", nargs="*", help="要跑的波段；預設為 NIRCam 長波五個波段")
+    ap.add_argument("--tasks", default="pipeline_tasks.json", help="任務 JSON 路徑")
+    ap.add_argument("--resume-postprocess", action="store_true",
+                    help="對已有 Stage 3 成品的波段明確接續 self-blur")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    args = _parse_args(argv)
+    with open(args.tasks, encoding="utf-8") as f:
+        data = json.load(f)
     target = data["target"]
     search = {
         "ra": data.get("ra"),
@@ -44,7 +56,7 @@ def main():
         "search_radius_arcmin": data.get("search_radius_arcmin"),
     } if "ra" in data else None
 
-    wanted = sys.argv[1:] or DEFAULT_FILTERS
+    wanted = args.filters or DEFAULT_FILTERS
     tasks = [t for t in data["tasks"] if t["filter"] in wanted]
     missing = set(wanted) - {t["filter"] for t in tasks}
     if missing:
@@ -65,21 +77,51 @@ def main():
             print(f"\n▶️ [{idx + 1}/{len(tasks)}] 開始處理 {filt} ({task['instrument']}){suffix}")
             t0 = time.perf_counter()
             try:
-                uncal_files = download_uncal_data(target, task, search)
-                if not uncal_files:
-                    print(f"⏭️ {filt} 缺少檔案，跳過。")
+                products = sorted(
+                    (Path(config.ROOT_DIR) / target / filt / "04_stage3").glob("*final_i2d.fits")
+                )
+                if len(products) > 1:
+                    raise RuntimeError(
+                        f"{filt} 找到 {len(products)} 個 Stage 3 成品，無法安全判定該用哪一個"
+                    )
+                if products and not args.resume_postprocess:
+                    print(f"⏭️ {filt} 已有 Stage 3 成品，整個波段跳過；"
+                          "使用 --resume-postprocess 才會明確接續 self-blur。")
                     break
-                t_dl = time.perf_counter()
 
-                run_stages_1_and_2(target, task, uncal_files)
-                t_s12 = time.perf_counter()
+                if products:
+                    t_dl = t_s12 = time.perf_counter()
+                else:
+                    uncal_files = download_uncal_data(target, task, search)
+                    if not uncal_files:
+                        print(f"⏭️ {filt} 缺少檔案，跳過。")
+                        break
+                    t_dl = time.perf_counter()
 
-                run_stage_3(target, task)
+                    run_stages_1_and_2(target, task, uncal_files)
+                    t_s12 = time.perf_counter()
+
+                    run_stage_3(target, task)
+                    products = sorted(
+                        (Path(config.ROOT_DIR) / target / filt / "04_stage3").glob("*final_i2d.fits")
+                    )
+                    if len(products) != 1:
+                        raise RuntimeError(
+                            f"{filt} Stage 3 結束後預期恰好一個成品，實際找到 {len(products)} 個"
+                        )
                 t_s3 = time.perf_counter()
 
-                band_times[filt] = (t_dl - t0, t_s12 - t_dl, t_s3 - t_s12, t_s3 - t0)
+                if config.SELFBLUR_ENABLED:
+                    run_selfblur_refine(target, task)
+                t_s35 = time.perf_counter()
+
+                band_times[filt] = (
+                    t_dl - t0, t_s12 - t_dl, t_s3 - t_s12,
+                    t_s35 - t_s3, t_s35 - t0,
+                )
                 print(f"✅ {filt} 完成 — 下載 {t_dl - t0:.0f}s / Stage1&2 {t_s12 - t_dl:.0f}s / "
-                      f"Stage3 {t_s3 - t_s12:.0f}s / 小計 {(t_s3 - t0) / 60:.1f} 分")
+                      f"Stage3 {t_s3 - t_s12:.0f}s / Stage3.5 {t_s35 - t_s3:.0f}s / "
+                      f"小計 {(t_s35 - t0) / 60:.1f} 分")
                 break
 
             except Exception as exc:
@@ -102,9 +144,10 @@ def main():
 
     print("\n" + "=" * 60)
     print("⏱️  各波段耗時分解 (分鐘)")
-    print(f"{'波段':<14}{'下載':>8}{'Stage1&2':>10}{'Stage3':>9}{'小計':>9}")
-    for filt, (dl, s12, s3, tot) in band_times.items():
-        print(f"{filt:<14}{dl / 60:>8.1f}{s12 / 60:>10.1f}{s3 / 60:>9.1f}{tot / 60:>9.1f}")
+    print(f"{'波段':<14}{'下載':>8}{'Stage1&2':>10}{'Stage3':>9}{'Stage3.5':>10}{'小計':>9}")
+    for filt, (dl, s12, s3, s35, tot) in band_times.items():
+        print(f"{filt:<14}{dl / 60:>8.1f}{s12 / 60:>10.1f}{s3 / 60:>9.1f}"
+              f"{s35 / 60:>10.1f}{tot / 60:>9.1f}")
 
     if failed:
         print(f"\n❌ 有 {len(failed)} 個波段最終失敗：")

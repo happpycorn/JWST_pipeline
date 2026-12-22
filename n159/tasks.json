@@ -1,0 +1,18 @@
+{
+  "target": "Proposal 5114",
+  "ra": null,
+  "dec": null,
+  "search_radius_arcmin": null,
+  "generated_by": "N159 version 55 Stage 3 input list",
+  "tasks": [
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F115W", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F140M", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F210M", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F212N", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F300M", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F335M", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F360M", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F444W;F470N", "enabled": true},
+    {"proposal_id": "5114", "instrument": "NIRCAM/IMAGE", "filter": "F460M", "enabled": true}
+  ]
+}

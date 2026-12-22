@@ -6,9 +6,9 @@ PSF 是從影像自己的星點量出來的「有效 PSF」，不是 WebbPSF 的
 細節見 core/deconv.py 開頭。
 
 用法：
-    jwst_env/bin/python run_deconv.py path/to/image.fits
-    jwst_env/bin/python run_deconv.py image.fits -n 25 --size 41
-    jwst_env/bin/python run_deconv.py image.fits -o /somewhere/else
+    jwst_env/bin/python scripts/run_deconv.py path/to/image.fits
+    jwst_env/bin/python scripts/run_deconv.py image.fits -n 25 --size 41
+    jwst_env/bin/python scripts/run_deconv.py image.fits -o /somewhere/else
 """
 import argparse
 import sys

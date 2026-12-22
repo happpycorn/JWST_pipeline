@@ -1,0 +1,13 @@
+# Main reduction and analysis environment.  Versions record the tested setup.
+numpy==2.4.4
+scipy==1.17.1
+astropy==7.2.0
+astroquery==0.4.11
+jwst==1.20.2
+photutils==2.3.0
+reproject==0.19.0
+astroalign==2.6.2
+scikit-image==0.26.0
+tqdm==4.67.3
+matplotlib==3.10.8
+Pillow==12.2.0

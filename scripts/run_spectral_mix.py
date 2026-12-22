@@ -7,8 +7,8 @@ assume locally flat F_nu, while the F335M reference is linearly interpolated
 in wavelength.  Save signed FITS before applying any display stretch.
 
 Usage:
-    jwst_env/bin/python run_spectral_mix.py
-    jwst_env/bin/python run_spectral_mix.py --roi 5000,5000,1200,1200 \
+    jwst_env/bin/python scripts/run_spectral_mix.py
+    jwst_env/bin/python scripts/run_spectral_mix.py --roi 5000,5000,1200,1200 \
         --output /tmp/jwst_spectral_mix_pilot
 """
 

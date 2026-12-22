@@ -1,18 +1,19 @@
 """
 跨波段全域對齊 (Stage 5)：把所有波段的成品重投影到共同畫布並存進 05_Aligned/。
 
-這支腳本刻意做成獨立的驅動程式而不是接在 run_bands.py 裡，因為 run_alignment
-從來沒有在這批資料上跑過，需要能單獨重跑、單獨看日誌。
+輸入波段來自 pipeline_tasks.json 的 enabled 項目，或由命令列明確指定；不再從
+磁碟上「剛好存在的目錄」猜測本次資料集範圍。
 
 ⚠️ 兩件已知的疑慮 (見 NOTES.md)：
-  1. 每個波段在 Stage 3 都已經用 TweakReg 絕對對齊到 GAIADR3，所以第二階的
-     astroalign 特徵匹配位移「理論上應該接近零」。跑完務必檢查實際位移量。
+  1. 每個波段在 Stage 3 都已經用 TweakReg 絕對對齊到 GAIADR3，所以第二階
+     astroalign 預設停用；--refine 才會啟用，且候選變換必須通過 sanity checks。
   2. 全局畫布取最細的像素尺度 (NIRCam SW 0.031"/px) 且是所有波段的聯集，
      單張 float64 約 2 GiB，本機只有 11 GiB RAM。會吃 swap，會慢。
 
-輸出不會覆蓋 04_stage3/*_final_i2d.fits，只寫進 05_Aligned/。
+預設寫進 05_Aligned/。用 --output-dir 指定新目錄可另存一組對齊產品。
 """
-import glob
+import argparse
+import json
 import sys
 import time
 import traceback
@@ -26,55 +27,92 @@ import config  # noqa: F401
 from core.alignment import run_alignment
 
 
-def _load_target(json_path="pipeline_tasks.json"):
-    """目標從 pipeline_tasks.json 動態讀取，不寫死 —— 寫死會隨換目標過期。"""
-    import json
+def _load_tasks(json_path="pipeline_tasks.json"):
     try:
         with open(json_path, "r", encoding="utf-8") as f:
-            return json.load(f).get("target")
-    except Exception:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
         return None
 
 
-def main():
-    TARGET = _load_target()
-    if not TARGET:
-        print("❌ pipeline_tasks.json 讀不到 target，無法對齊。")
+def _parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="把指定波段投影到共同 WCS 畫布")
+    ap.add_argument("filters", nargs="*", help="明確指定波段；預設使用 enabled=true 項目")
+    ap.add_argument("--tasks", default="pipeline_tasks.json", help="任務 JSON 路徑")
+    ap.add_argument("--all", action="store_true", help="使用任務檔中的全部波段（包含 disabled）")
+    ap.add_argument("--refine", action="store_true", help="實驗性啟用 astroalign 二次精修")
+    ap.add_argument("--reference", default=None, help="astroalign 的參考波段")
+    ap.add_argument("--output-dir", type=Path, help="另存到尚未建立的輸出目錄")
+    ap.add_argument("--allow-stale", action="store_true",
+                    help="允許輸出目錄保留本次範圍外的 aligned 舊檔")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    args = _parse_args(argv)
+    if args.filters and args.all:
+        print("❌ 不能同時提供波段清單與 --all。")
         return 1
-    base = Path(config.ROOT_DIR) / TARGET
+    if args.reference and not args.refine:
+        print("❌ --reference 只有搭配 --refine 才有意義。")
+        return 1
+    data = _load_tasks(args.tasks)
+    if not data or not data.get("target"):
+        print(f"❌ {args.tasks} 讀不到 target，無法對齊。")
+        return 1
+    target = data["target"]
+    base = Path(config.ROOT_DIR) / target
 
-    # 刻意不寫死波段數量：改成「凡是有 04_stage3 目錄的波段，就該有成品」。
-    # 寫死的常數會過期 —— 第一版寫成 16，但實際只有 15 個波段
-    # (F444W;F470N 是雙濾鏡同一次觀測、只產生一個成品)，差點讓對齊拒絕啟動。
-    band_dirs = sorted(p.parent for p in base.glob("*/04_stage3"))
-    products = {p.parent.parent.name: p
-                for p in base.glob("*/04_stage3/*final_i2d.fits")}
+    known = {t["filter"]: t for t in data.get("tasks", [])}
+    if args.filters:
+        filters = args.filters
+        unknown = sorted(set(filters) - set(known))
+        if unknown:
+            print(f"❌ 任務檔找不到指定波段：{', '.join(unknown)}")
+            return 1
+    elif args.all:
+        filters = list(known)
+    else:
+        filters = [t["filter"] for t in data.get("tasks", []) if t.get("enabled") is True]
 
-    print(f"🎯 目標: {TARGET}")
-    print(f"📦 {len(band_dirs)} 個波段目錄，其中 {len(products)} 個有成品")
+    if not filters:
+        print("❌ 沒有選到任何波段；請設定 enabled=true 或在命令列指定波段。")
+        return 1
 
-    missing = [d.name for d in band_dirs if d.name not in products]
-    for d in band_dirs:
-        print(f"   {'✅' if d.name in products else '❌'} {d.name}")
+    print(f"🎯 目標: {target}")
+    print(f"📦 本次明確選取 {len(filters)} 個波段")
+    missing = []
+    for filt in filters:
+        products = sorted((base / filt / "04_stage3").glob("*final_i2d.fits"))
+        ok = len(products) == 1
+        print(f"   {'✅' if ok else '❌'} {filt} ({len(products)} 個成品)")
+        if not ok:
+            missing.append(filt)
 
     if missing:
-        print(f"\n⛔ 這 {len(missing)} 個波段沒有成品，不啟動對齊：{', '.join(missing)}")
-        print("   對齊會用第一個波段當基準星圖並把所有波段投到同一張畫布，"
-              "缺波段跑出來的結果之後還是得整批重跑，不如現在就停。")
+        print(f"\n⛔ 這 {len(missing)} 個波段不是恰好一個成品，不啟動對齊："
+              f"{', '.join(missing)}")
         return 1
 
     t0 = time.perf_counter()
     try:
-        run_alignment(TARGET)
+        run_alignment(
+            target,
+            filters=filters,
+            refine=args.refine,
+            allow_stale=args.allow_stale,
+            reference_filter=args.reference,
+            output_dir=args.output_dir,
+        )
     except Exception as exc:
         print(f"\n❌ 對齊失敗: {type(exc).__name__}: {exc}")
         traceback.print_exc()
         return 1
 
     print(f"\n🎉 跨波段對齊完成，耗時 {(time.perf_counter() - t0) / 60:.1f} 分")
-    print(f"   成品位於 {base / '05_Aligned'}")
-    print("\n⚠️ 下一步請人工確認：日誌裡第二階算出來的位移量是多少？"
-          " 接近零 → 該步可跳過；不接近零 → 先查清楚是 TweakReg 殘差還是特徵配錯。")
+    output_dir = args.output_dir or base / "05_Aligned"
+    print(f"   成品位於 {output_dir}")
+    print(f"   本次精確輸入清單已寫入 {output_dir / 'alignment_manifest.json'}")
     return 0
 
 

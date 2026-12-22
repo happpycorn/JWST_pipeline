@@ -1,8 +1,225 @@
 # N159 / Proposal 5114 管線筆記
 
-最後更新：2026-08-18（全部 15 個波段完成，Stage 5 對齊與 Stage 6 PCA 皆已跑過）
+下方保留至 2026-09-18 的管線實驗與當時的待辦。第 55 版的定稿和第 56 社群輸出見
+[N159 指南](N159.md)，可複用的做法見 [結案經驗](n159/LESSONS.md)，現行入口見
+[PIPELINE.md](PIPELINE.md)。
 
-這份檔案記錄目前的管線狀態、待辦事項與已知問題，讓下一次接手時不必重新推導。
+## 2026-09-16：重新打開 5114，正式撤換四成分 blind NMF
+
+使用者重新檢視後指出 NMF 結果與原先理解不同。逐像素對照證實舊四成分名稱不能
+當物種辨識：在同一份 cropped-starless 資料上，舊 `H2_gas` 與固定模板的
+`PAH_335_excess` 相關係數為 0.859、與 `H2_212_excess` 只有 0.484；舊
+`line_470` 與 blue continuum 為 0.850、與真正 `line_470_excess` 只有 0.046；
+舊 `PAH_dust` 則主要跟 mid/red continuum 相關（0.908/0.928）。根因是 N159 的
+continuum 顏色有空間變化，單一 continuum 加三個 feature 的四槽模型自由度不足，
+blind NMF 便拿掛著物種名稱的槽位補 continuum。
+
+已把 `scripts/run_n159_constrained_nmf.py` 從一次性 trial 整理成正式可重跑模型：
+
+- 三個 piecewise-linear continuum：F115W / F300M / F460M；
+- 三個固定 feature column：F212N / F335M / F470N；
+- 2.1218 與 4.6947 micron H2 候選線包含由 Pandeia throughput 算出的
+  F210M/F460M leakage；
+- 輸出一律叫 `*_excess`，明確表示不是校準物種 abundance；
+- F212N 被 Siril clip 成零的像素只排除 H2 layer，不再丟掉其他五層；
+- `scripts/run_nmf.py -t "Proposal 5114"` 的 auto model 現在會走這套六層固定模型；
+  舊四成分只在明確 `--model blind` 時執行。
+
+正式成品在 `Proposal 5114/06_NMF_fixed/`（六張 7389×7538 float32 FITS、basis、
+report、preview），與先前 `08_ConstrainedNMF_cropped_trial1` 的六張像素值逐張完全
+相同（最大絕對差 0、NaN mask 也完全相同）。這次修好的是「成分串名／模型自由度
+不足」；`H2_212_excess` 與 `line_470_excess` 仍帶明顯矩形 mosaic background，
+那是輸入 Stage 3 的 band-specific additive background，不能靠 NMF 錨定解決。
+F335M excess 目前是三張 feature 中形態最可信的一張。
+
+### 5114 全域投影規則（使用者 2026-09-16 補充，尚未執行全域投影）
+
+現在的 7389×7538 cropped 圖是挑出的**高品質區域**。目前六層模型的 `W`
+**光譜形狀是手工固定的**，裁切區只估計各波段尺度與 `sigma`，並未從資料學出
+212/470 的成分；先前寫成「估計 W」不準確。最終範圍應是全域
+14957×16170 圖。若沿用目前模型做全域投影，必須以
+`--project-with 06_NMF_fixed` 沿用 cropped basis，不能在全域重新估權重，也不能
+把 cropped 成品當作最終覆蓋範圍。全域 `starless_R_*.fits` 必須另外以同畫布
+`R_*.fits` 判定真實觀測 coverage，因 StarNet 會在原本無資料處填值。已在程式
+加入這些保護與獨立的 `06_NMF_fixed_full` 輸出預設；**尚未跑全域，且應先驗證
+212/470 的可辨識性，不要把這條指令視為已核准的正式線圖製作步驟**。驗證後才執行：
+
+```bash
+jwst_env/bin/python scripts/run_nmf.py -t "Proposal 5114" \
+  -p "starless_R_*.fits" --project-with 06_NMF_fixed \
+  -o 06_NMF_fixed_full
+```
+
+全域投影會沿用 cropped 的固定模板與尺度，但 `H2_212_excess` 與
+`line_470_excess` 的 Stage 3 背景問題不會因此消失；後兩者仍只能當診斷層。
+若改進模型或上游背景，應從高品質裁切區重新驗證、儲存新基底，再投影全域。
+每像素的相對誤差權重會根據該像素亮度計算，與固定的
+`W/sigma` 不同，不應把這兩種「權重」混為一談。
+
+### 212/470 未抽出預期訊號：重新診斷（2026-09-16）
+
+使用者指出主要問題是沒有抽出訊號，不是矩形方塊太重。核對目前六層成品與原始
+cropped-starless 波段（每 16 像素抽一點，214,399 個九波段共同正值像素）：
+`line_470_excess` 中位數 1.85e-7，而 90 百分位 7.90e-6；原始
+F470N/F460M 比值中位數 1.026、10/90 百分位 0.792/1.430。F470N-F460M
+的 signed residual 在主星雲中甚至有大範圍負值。212 層雖有正值，背景與顏色
+變化仍佔主導。對 500 個像素比對 200 輪投影與精確加權 NNLS，212/470 的
+平均絕對差僅約精確解平均值的 0.008%/0.31%，所以不是迭代未收斂。
+簡單換一個顯示拉伸或把殘差強制截成正值，不能視為抽出物理線訊號。需先確定
+期望結構、驗證鄰近 continuum 的預測與背景處理，再決定資料驅動的解混模型。
+
+使用者指出舊 `06_NMF` 已抽出明顯但不同的結構。直接讀舊 `nmf_basis.npz`：
+`H2_gas` column 在 F335M 的載荷 1.022，高於 F212N 的 0.289；
+`line_470` column 在 F212N 為 0.881，在 F470N 僅 0.036。
+舊全域成分切到裁切區後，以每 16 像素抽樣，舊 `H2_gas` 與新版
+`PAH_335_excess` 的 Pearson r=0.768，與新版 `H2_212_excess` r=0.387。
+舊 `PAH_dust` 與新版 `continuum_mid`/`continuum_red` 的 r=0.734/0.711，
+與新版 `PAH_335_excess` 只有 0.406。移除約 192 原始像素尺度的平滑結構後，
+舊 `H2_gas` 和直接的 F212N-F210M 局部殘差相關只有 0.066，和
+F335M-F360M 則為 0.395。這些是樣本內描述性相關，不是物種鑑定。
+所以舊版兩張的絲狀／瀰漫結構不是憑空消失，而是舊 NMF 把它們放在了誤標的混合槽位；
+不能因為它形態漂亮就稱為 2.12 或 4.70 μm H2。若要保留舊形態，應另標
+「未辨識混合成分」，並與窄頻 excess 分開呈現。
+
+### 212/470 有號殘差 A/B（2026-09-18；只跑裁切區）
+
+依使用者同意，新增 `scripts/diagnose_n159_line_contrast.py`，在高品質裁切無星圖
+上先作 8×8 面積平均（942×923 bins），用原始全域 `R_*.fits` 對應的裁切區
+確認真實 coverage、每 bin 至少 75% 正值。對 212 與 470 各比較三種連續譜
+顏色假設：平坦 Fν、近鄰兩波段斜率、較寬基線斜率；依 throughput 比例修正
+F210M/F460M 的線重疊。保留正負殘差，不做正值截斷。結果在
+`Proposal 5114/09_LineContrast_AB_crop/`，包含每模型 FITS、有號中位殘差、
+模型 half-range、預覽與 `report.json`。half-range **只是模型選擇敏感度**，
+不是統計誤差或線的偵測顯著度；Siril 圖沒有保留下 ERR/DQ。
+
+結果：212 共同有效 811,975 bins，三模型同號 99.64%，有號中位殘差
+6.85e-6；但 8×8 空間分區中位數 P10/P90 為 -1.18e-6 / 1.70e-5，
+相對模型 half-range 中位數 3.11e-8 遠大。三模型一致並不能排除共同的
+波段背景偏移；預覽仍有明顯矩形拼接結構。470 共同有效 869,465 bins，
+三模型同號 91.27%，有號中位殘差 2.18e-7；主星雲大片是**負殘差**，
+分區中位數 P10/P90 -7.59e-6 / 7.16e-6，模型 half-range 中位數
+6.87e-7。不能將負殘差截零後把剩餘亮點視為穩健 4.7 μm 線圖。
+
+這輪判定的是三種簡單連續譜模型之間的敏感度，尚未完成獨立曝光／模組的
+split-half 驗證，也未分清分區差異中的儀器背景與真實瀰漫發射；**不升格為
+正式 H₂ 圖，也不啟動全域投影**。下一個有價值的檢驗是回到個別
+`*_tweakreg.fits`，在重疊區做獨立 split-half / 背景 A/B，並避免以高通
+直接抹除可能真實的瀰漫訊號。
+
+### 個別曝光 split-half / scalar-offset A/B（2026-09-18；單一 512² ROI）
+
+新增 `scripts/diagnose_n159_split_half.py`，取 5114 observation `jw05114010002`、
+F212N 最終 i2d 座標中心 (7500, 9500) 的 512×512 天區，把四次個別
+`*_tweakreg.fits` 曝光投影至同 WCS。A 用曝光 1/3，B 用 2/4；F210M/F212N、
+F460M/F470N 各自獨立處理，DQ `DO_NOT_USE` 排除，保留正負 SCI 值。
+原始版本**不做**背景匹配，在 `10_LineContrast_split_half_roi/`；另做每波段
+各曝光只對齊 scalar 零點的敏感度版本，在
+`10_LineContrast_split_half_offset_roi/`。兩者都含 A/B 有號 FITS、
+A−B、各波段 A/B coadd、預覽與 `report.json`，且絕不覆寫正式 mosaic。
+
+原始 A/B：212 有號殘差中位數 A=-0.649、B=+0.489 MJy/sr，差約
+-1.140；高斯 σ=4 原始像素後 A/B Pearson r=0.667，去除 σ=20 低頻後
+r=0.481。造成整體偏移的主要是 F212N：其 A−B 中位 -1.012 MJy/sr，
+F210M 只有 -0.015。F212N 個別曝光 1−2 約 -0.624、3−4 約 -1.397
+MJy/sr；F210M 對應僅 +0.115、-0.146。這支持 F212N 個別曝光間
+零點不一致，而不只是一張預覽圖的拉伸問題。
+
+470 原始 A/B 殘差中位數 -0.596/-0.312 MJy/sr，σ=4 後 r=0.950，
+去低頻後 r=0.756；主星雲的**負** F470N−F460M 結構在兩半都重現。
+這是穩定的波段差異，不是正的 4.7 μm 發射線證據。F470N A−B 中位
+-0.147 MJy/sr，F460M 約 +0.055。
+
+在同一 ROI 用各波段四曝光共同覆蓋像素，估相對曝光 1 的純常數 offset
+並扣除後，212 的 A−B 中位變成 +0.002、470 變成 -0.001 MJy/sr，
+但 σ=4 A/B 相關只由 0.667→0.667、0.950→0.952；形態重現性幾乎
+沒有因此改善。這是**零點敏感度實驗**，跨波段絕對零點已失去，不能以
+扣後圖宣稱線強度或拿去當正式背景校正。兩半來自同 detector/visit，
+仍可共享 flat/PSF/校正系統誤差；本 ROI 並不能代表整個星雲。
+
+### 個別曝光背景面模型交叉驗證（2026-09-18；未採用）
+
+使用者同意測試同波段曝光間的背景匹配。新增
+`scripts/diagnose_n159_background_cv.py`，沿用上節 ROI 與原始
+`*_tweakreg.fits`，每波段以曝光 1 為相對參考，把其他曝光與曝光 1 的
+**同天空像素差**切成 32×32 tiles。棋盤格交錯 tiles 擬合 scalar 或
+`a + bx + cy` 面，另一半 tiles 留出驗證；沒有把整片星雲當空白天空，
+也沒有改正式 Stage 3。結果在 `11_Background_CV_roi/`，包含兩模型的
+212/470 A/B FITS、plane 預覽與 `report.json`。
+
+F212N 留出 tiles 的絕對誤差中位數（MJy/sr）：曝光 2 scalar→plane
+0.188→0.182，曝光 3 為 0.165→0.130，曝光 4 為 0.203→0.201。
+F210M 三曝光則 0.041→0.028、0.039→0.021、0.041→0.021。
+**F470N 的 plane 沒有改善**（曝光 2/3/4：0.069→0.071、
+0.095→0.095、0.086→0.088）；F460M 也基本沒有改善。
+在 212 留出 tiles，上述修正使 σ=4 原始像素平滑後 A/B 相關
+scalar 0.688→plane 0.734，但去除 σ=20 低頻後仍約 0.549，
+A−B 像素 MAD 仍約 1.395 MJy/sr。470 的平滑相關反而
+0.939→0.935；其重現的負結構依舊不是正的 H₂ 線。
+
+這說明低頻零點／梯度是**部分**問題，尤其是 F212N，但 plane
+對線圖細節沒有足夠改善。所有估計都是相對曝光 1 的**同波段**背景；
+跨波段絕對零點仍未知，不能拿 plane 修正版當已校準線通量，更不能將
+這個單 ROI 模型推到全域。**目前不採用 scalar 或 plane A/B 作正式成品。**
+
+### F212N 相對背景校正的保守輸出（2026-09-18；單一 ROI，未採用正式圖）
+
+依使用者要求實際產出 F212N 的相對曝光背景校正版；新增
+`scripts/correct_n159_f212n_roi.py`，結果在 `12_F212N_relative_bg_roi/`。
+只處理 observation `jw05114010002`、中心 (7500, 9500) 的 512² 天區；曝光 1
+為任意參考零點。其他曝光各用棋盤格一半 32² tiles 擬合，另一半留出驗證。
+只有留出誤差中位數比 scalar 改善至少 10%、且 P90 不增加超過 2% 才選 plane：
+曝光 2/4 選 scalar，曝光 3 選 plane。輸出 F212N 校正後 A、B、平均圖及 A−B
+FITS，不碰原始 tweakreg、Stage 3 或 NMF。
+
+留出 tiles 的 F212N A−B 中位從 -1.007 改為 -0.012 MJy/sr，表示**相對零點**
+對齊了；但 A−B MAD 從 1.202 增至 1.208，4px 平滑 A/B 相關從 0.9844
+降至 0.9819，細部重現性**沒有改善**。報告明列
+`adopt_for_stage3_or_h2_map: false`。曝光 1 自身背景、跨 F210M/F212N 的絕對零點
+及整個視野的校正仍未知；這個局部 correction 不可外推或宣稱 H₂ 線圖。
+
+### F470N 新版背景 matcher A/B：只有約 3–6% 改善，不採用
+
+為了確認 212/470 的矩形塊是否能靠目前 hardened `graph_bg_matcher` 解掉，先只對
+較小的 F470N 重算 192 張 tweakreg 切片，輸出獨立
+`Proposal 5114_F470N_bgv3_test_i2d.fits`，沒有覆寫正式成品。新版從 4,937 組
+幾何相交候選選 2,210 組，得到 996 條實際有效約束；edge residual RMS=0.0865、
+P95=0.170、max=0.495，offset 範圍 -0.619 到 +0.499（舊版為 -1.01 到 +0.24）。
+
+把測試 coadd 投到既有 cropped WCS，只替換 F470N、其他八個波段與 StarNet 結果
+完全不動後重算六層模型：新舊 `line_470_excess` Pearson r=0.996。signed excess
+的低頻 block-median P90-P10 只從 1.097e-5 降到 1.063e-5（約 3%）；F470N 本身
+約改善 5%，矩形邊界仍明顯。結論是問題不只是舊 cache/median，而是「每切片只解
+一個 scalar offset」的模型不足，或切片內仍有梯度；**不採用此測試成品，也不把
+同一條路浪費到 768 張的 F212N**。真正後續需做 sky-model/self-calibration 或
+per-slice plane，同時用 A/B 證明沒有吃掉真實大尺度發射；不能拿成品高通冒充修復。
+
+## 2026-09-15：N159 封存，先修管線安全性
+
+使用者確認 N159 可視為完成，不再追補 C 槽缺少的舊波段。現有 NMF、SpectralMix
+與 constrained-NMF 成品視為研究快照；後續修正以「下一個目標不能誤跑或產出
+無法追溯的混合資料集」為優先，不回頭覆寫 N159。
+
+已完成第一輪 hardening：
+
+- `main.py` 遇到既有 Stage 3 成品預設整段跳過，不重複套 self-blur；跨波段對齊
+  改成 `--align` 明確要求才執行。
+- 每次主管線執行把所選 tasks、完整 config 與逐波段狀態存進目標的
+  `_run_manifests/`。
+- 對齊只接受任務清單或命令列明確指定的波段；輸出目錄若混有範圍外舊檔，預設
+  中止。每輪另寫 `alignment_manifest.json`。
+- astroalign 二次精修預設停用。明確啟用時會檢查畫布實際位移、旋轉、尺度和
+  matched-source RMS，不再只印容易誤導的 similarity-transform translation。
+- 新 aligned 成品在無覆蓋區保留 NaN，並附壓縮 `FOOTPRINT` extension。
+- self-blur 在 tweakreg FITS 寫完成標記；完整群組不會重做，部分完成的群組則
+  停止並要求人工處理。
+- 背景圖若因有效 overlap 失敗而不連通，現在拒絕求任意 offsets。v3 cache 會保存
+  每張 tile 的 offset/degree 與最差邊殘差，並以輸入檔 size+mtime 辨識內容版本；
+  同名 tweakreg 被 self-blur 或重跑覆寫後不再誤用舊 offsets。舊 cache 不再採信。
+- 新增合成 FITS 單元／整合測試。正式資料沒有被這輪修改。
+
+尚未解決的主戰場仍是 `graph_bg_matcher` 對填滿視野的延展發射會誤解 tile DC
+offset。這次先加可診斷性與失敗保護，沒有在缺乏真實 A/B 成品驗證時擅自替換
+科學演算法。
 
 ---
 
@@ -122,9 +339,9 @@ F187N 有一個像素的 starless 輸出是 **1.0002，撞到 StarNet 的上限*
 
 Siril 匯入序列會把檔案改名成 `R_00001.fits`…，對應表寫在 `*_conversion.txt`。`_resolve_band_names` 會讀它把波段名稱還原，否則報告與載荷圖上只會是無意義的流水號，看不出哪個主成分由哪個波長主導。
 
-## Stage 7：解捲積 — 已完成，2026-08-23
+## Stage 7：解捲積 — 功能完成、預設關閉，2026-09-16
 
-`core/deconv.py` + `make_psf.py` + `run_deconv.py`。管線會在 Stage 3 疊合之後自動執行 (`config.DECONV_ENABLED`)，輸出到 `<波段>/05_deconv/`。
+`core/deconv.py` + `make_psf.py` + `run_deconv.py`。由於 Richardson-Lucy 的結果對 PSF 與迭代數很敏感，主管線的 `config.DECONV_ENABLED` 預設為 `False`。需要時可用 `scripts/run_deconv.py` 對個別 Stage 3 成品手動執行，輸出到 `<波段>/05_deconv/`。
 
 ### 為什麼需要兩個虛擬環境
 
@@ -619,6 +836,36 @@ mask (`user_mask`)**——站在官方維護的實作上，只補「用 mosaic �
 - **deconv 這輪略過** (只重跑到 04_stage3 coadd)。要新的 05_deconv 得再對各 band
   跑一次 (main.py 的步驟 D，或 run_deconv.py)。
 - 實驗目錄與 53GB trash 已清，工作區每 band 單一 `04_stage3` (+ 暫存的 `_OLD`)。
+
+## L483 正式 NMF：RGB 連續譜＋窄波固定解混 — 2026-09-16
+
+舊四成分 blind NMF 的 Paα、H₂、PAH、continuum 會互相交換身分，已退役。L483
+現在使用固定五成分非負模型：`continuum_blue` (F115W)、`continuum_mid` (F335M)、
+`continuum_red` (F444W)、`PaA_187_excess`、`H2_470_excess`；F200W 作為 Paα 附近
+額外連續譜約束。Paα→F200W 與 H₂→F444W 的寬頻洩漏以 STScI Pandeia 5.0 throughput
+計算後放進固定基底。
+
+- `L483/06_NMF`：用 `starless_cropped_R_*.fits` 建立基底並投影。
+- `L483/06_NMF_with_stars`：逐元素沿用相同基底，投影 `cropped_R_*.fits`；星點依
+  連續譜顏色進入三個 RGB 層，不重新訓練端元。
+- `scripts/run_nmf.py` 對 L483 的 `auto` 預設已切到這個模型；舊 blind 實驗必須明確
+  加 `--model blind`。
+- 舊四成分成品集中在 `L483/_archive/NMF_legacy/`，只供比較／回復。
+- F187N 已知的 Stage 3 大尺度背景塊仍會留在 Paα excess；這不是 NMF 可解的問題。
+
+執行方式：
+
+```bash
+# 無星正式版
+jwst_env/bin/python scripts/run_nmf.py
+# 相同基底投影含星版
+jwst_env/bin/python scripts/run_nmf.py -p "cropped_R_*.fits" \
+  -o 06_NMF_with_stars --project-with 06_NMF
+```
+
+環境整理：舊 `/tmp/jwst_*` 是 root 所有、一般帳號無法清且曾造成 memmap
+`PermissionError`。`config.py` 的 coadd/PCA/NMF 暫存已改到 UID 隔離的
+`/tmp/jwst_uid<uid>/{coadd,pca,nmf}`，後續不再與 root 舊檔衝突。
 
 ## 環境上的注意事項
 

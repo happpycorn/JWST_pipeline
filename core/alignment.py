@@ -1,6 +1,9 @@
 import gc
+import json
+import os
 import sys
 import warnings
+from datetime import datetime, timezone
 import numpy as np
 from pathlib import Path
 from scipy.ndimage import binary_fill_holes
@@ -27,6 +30,9 @@ try:
         ALIGNMENT_DETECT_SIGMA, ALIGNMENT_DETECT_SIGMA_RELAXED,
         ALIGNMENT_FWHM_PIX, ALIGNMENT_MIN_SOURCES,
         ALIGNMENT_MAX_CONTROL_POINTS,
+        ALIGNMENT_REFINE_ENABLED, ALIGNMENT_MAX_DISPLACEMENT_PIX,
+        ALIGNMENT_MAX_ROTATION_DEG, ALIGNMENT_MAX_SCALE_FRAC,
+        ALIGNMENT_MAX_MATCH_RMS_PIX, ALIGNMENT_PRESERVE_NAN,
     )
 except ImportError:
     ROOT_DIR = Path("./")
@@ -36,9 +42,16 @@ except ImportError:
     ALIGNMENT_FWHM_PIX = 3.0
     ALIGNMENT_MIN_SOURCES = 4
     ALIGNMENT_MAX_CONTROL_POINTS = 200
+    ALIGNMENT_REFINE_ENABLED = False
+    ALIGNMENT_MAX_DISPLACEMENT_PIX = 3.0
+    ALIGNMENT_MAX_ROTATION_DEG = 0.10
+    ALIGNMENT_MAX_SCALE_FRAC = 0.002
+    ALIGNMENT_MAX_MATCH_RMS_PIX = 1.0
+    ALIGNMENT_PRESERVE_NAN = True
 
-def _fix_nans_and_edges(aligned_data, footprint, stddev=GAUSSIAN_KERNEL_STDDEV):
-    """修補影像內部因 WCS 扭曲或壞畫素產生的 NaN 破洞"""
+def _fix_nans_and_edges(aligned_data, footprint, stddev=GAUSSIAN_KERNEL_STDDEV,
+                        preserve_nan=ALIGNMENT_PRESERVE_NAN):
+    """修補足跡內部的 NaN；足跡外預設保留 NaN，不再混同真實零通量。"""
     footprint_mask = footprint > 0.5
     solid_footprint = binary_fill_holes(footprint_mask)
     internal_nans = solid_footprint & np.isnan(aligned_data)
@@ -57,8 +70,9 @@ def _fix_nans_and_edges(aligned_data, footprint, stddev=GAUSSIAN_KERNEL_STDDEV):
         
         aligned_data[internal_nans] = fixed_data[internal_nans]
 
-    aligned_data[~solid_footprint] = 0.0 # type: ignore
-    aligned_data = np.nan_to_num(aligned_data, nan=0.0)
+    aligned_data[~solid_footprint] = np.nan if preserve_nan else 0.0 # type: ignore
+    if not preserve_nan:
+        aligned_data = np.nan_to_num(aligned_data, nan=0.0)
     return aligned_data
 
 def _detect_sources(data, sigma=ALIGNMENT_DETECT_SIGMA, fwhm=ALIGNMENT_FWHM_PIX,
@@ -83,6 +97,62 @@ def _detect_sources(data, sigma=ALIGNMENT_DETECT_SIGMA, fwhm=ALIGNMENT_FWHM_PIX,
         sources = sources[:max_sources]
 
     return np.column_stack((sources['xcentroid'], sources['ycentroid']))
+
+
+def _transform_diagnostics(transf, matches, shape):
+    """量出 similarity transform 的真實幾何影響，不能只看 translation 欄位。"""
+    ny, nx = shape
+    probes = np.array([
+        [0.0, 0.0], [nx - 1.0, 0.0], [0.0, ny - 1.0],
+        [nx - 1.0, ny - 1.0], [(nx - 1.0) / 2, (ny - 1.0) / 2],
+    ])
+    displacement = np.linalg.norm(np.asarray(transf(probes)) - probes, axis=1)
+
+    match_rms = float("nan")
+    n_matches = 0
+    if matches is not None and len(matches) == 2:
+        source, target = (np.asarray(x, dtype=float) for x in matches)
+        n_matches = len(source)
+        if n_matches:
+            residual = np.linalg.norm(np.asarray(transf(source)) - target, axis=1)
+            match_rms = float(np.sqrt(np.mean(residual ** 2)))
+
+    return {
+        "scale": float(transf.scale),
+        "rotation_deg": float(np.degrees(transf.rotation)),
+        "translation_x": float(transf.translation[0]),
+        "translation_y": float(transf.translation[1]),
+        "max_displacement_pix": float(np.max(displacement)),
+        "center_displacement_pix": float(displacement[-1]),
+        "match_rms_pix": match_rms,
+        "n_matches": n_matches,
+    }
+
+
+def _validate_transform(transf, matches, shape):
+    """回傳 ``(accepted, diagnostics, reasons)``。"""
+    diag = _transform_diagnostics(transf, matches, shape)
+    reasons = []
+    if diag["max_displacement_pix"] > ALIGNMENT_MAX_DISPLACEMENT_PIX:
+        reasons.append(
+            f"畫布實際最大位移 {diag['max_displacement_pix']:.3f}px > "
+            f"{ALIGNMENT_MAX_DISPLACEMENT_PIX:.3f}px"
+        )
+    if abs(diag["rotation_deg"]) > ALIGNMENT_MAX_ROTATION_DEG:
+        reasons.append(
+            f"旋轉 {diag['rotation_deg']:.5f}° > {ALIGNMENT_MAX_ROTATION_DEG:.5f}°"
+        )
+    if abs(diag["scale"] - 1.0) > ALIGNMENT_MAX_SCALE_FRAC:
+        reasons.append(
+            f"尺度差 {abs(diag['scale'] - 1.0):.6f} > {ALIGNMENT_MAX_SCALE_FRAC:.6f}"
+        )
+    if not np.isfinite(diag["match_rms_pix"]):
+        reasons.append("沒有可驗證的匹配殘差")
+    elif diag["match_rms_pix"] > ALIGNMENT_MAX_MATCH_RMS_PIX:
+        reasons.append(
+            f"匹配 RMS {diag['match_rms_pix']:.3f}px > {ALIGNMENT_MAX_MATCH_RMS_PIX:.3f}px"
+        )
+    return not reasons, diag, reasons
 
 
 def _calculate_and_apply_shift(ref_data, moving_data):
@@ -116,9 +186,20 @@ def _calculate_and_apply_shift(ref_data, moving_data):
             continue
 
         try:
-            transf, _ = aa.find_transform(mov_sources, ref_sources)
-            shift_x, shift_y = transf.translation
-            print(f"    📏 成功匹配星點！算出真實偏移量: Y 軸 {shift_y:.2f}, X 軸 {shift_x:.2f} pixels")
+            transf, matches = aa.find_transform(mov_sources, ref_sources)
+            accepted, diag, reasons = _validate_transform(
+                transf, matches, moving_data.shape
+            )
+            print(
+                "    📏 候選變換："
+                f"中心位移={diag['center_displacement_pix']:.3f}px，"
+                f"最大位移={diag['max_displacement_pix']:.3f}px，"
+                f"旋轉={diag['rotation_deg']:.5f}°，尺度={diag['scale']:.7f}，"
+                f"匹配 RMS={diag['match_rms_pix']:.3f}px (n={diag['n_matches']})"
+            )
+            if not accepted:
+                print(f"    ⚠️ [{tier_name}門檻] 拒絕不合理的候選變換：{'；'.join(reasons)}")
+                continue
 
             print("    推移影像中...")
             aligned_moving_data, _ = aa.apply_transform(
@@ -140,15 +221,101 @@ def _calculate_and_apply_shift(ref_data, moving_data):
     new_footprint = (~np.isnan(moving_data)).astype(float)
     return moving_data, new_footprint
 
-def run_alignment(target: str):
-    target_path = Path(ROOT_DIR) / target
-    fits_files = list(target_path.rglob("04_stage3/*_i2d.fits"))
-    if not fits_files: return False
 
-    output_dir = target_path / "05_Aligned"
-    output_dir.mkdir(parents=True, exist_ok=True)
+def _resolve_inputs(target_path: Path, filters=None):
+    if filters is None:
+        files = sorted(target_path.glob("*/04_stage3/*final_i2d.fits"))
+        return files
+
+    files = []
+    seen = set()
+    for filt in filters:
+        if filt in seen:
+            continue
+        seen.add(filt)
+        products = sorted((target_path / filt / "04_stage3").glob("*final_i2d.fits"))
+        if len(products) != 1:
+            raise RuntimeError(
+                f"{filt}: 預期恰好一個 Stage 3 成品，實際找到 {len(products)} 個"
+            )
+        files.append(products[0])
+    return files
+
+
+def _write_manifest(path: Path, payload: dict):
+    """原子更新狀態檔；行程中斷時不會留下半份 JSON。"""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def run_alignment(target: str, filters=None, refine=None, allow_stale=False,
+                  reference_filter=None, output_dir=None):
+    """
+    把明確指定的 Stage 3 成品投影到共同畫布。
+
+    ``filters=None`` 才會掃描目標下所有成品；正式 driver 應傳入任務清單，避免
+    悄悄對不完整或混有舊檔的資料集工作。既有輸出若含本次範圍外的波段，預設
+    拒絕覆寫，必須由呼叫端明確 ``allow_stale=True``。
+    指定 ``output_dir`` 時須使用尚未建立的目錄，可獨立保存一組投影。
+    """
+    target_path = Path(ROOT_DIR) / target
+    fits_files = _resolve_inputs(target_path, filters)
+    if not fits_files:
+        raise RuntimeError(f"{target}: 找不到可對齊的 Stage 3 成品")
+
+    refine = ALIGNMENT_REFINE_ENABLED if refine is None else bool(refine)
+    if reference_filter and not refine:
+        raise ValueError("reference_filter 只有在 refine=True 時才有意義")
+    if reference_filter:
+        matches = [p for p in fits_files if p.parent.parent.name == reference_filter]
+        if not matches:
+            raise RuntimeError(f"指定的參考波段 {reference_filter} 不在本次輸入中")
+        fits_files = matches + [p for p in fits_files if p != matches[0]]
+
+    if output_dir is None:
+        output_dir = target_path / "05_Aligned"
+        output_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        output_dir = Path(output_dir).absolute()
+        output_dir.mkdir(parents=True, exist_ok=False)
+
+    selected = [p.parent.parent.name for p in fits_files]
+    existing = {p.stem.removeprefix("aligned_") for p in output_dir.glob("aligned_*.fits")}
+    stale = sorted(existing - set(selected))
+    if stale and not allow_stale:
+        raise RuntimeError(
+            f"{output_dir} 含有本次輸入範圍外的舊產品："
+            f"{', '.join(stale)}。請先封存它們，或明確使用 allow_stale。"
+        )
+
+    manifest_path = output_dir / "alignment_manifest.json"
+    manifest = {
+        "schema_version": 2,
+        "status": "running",
+        "target": target,
+        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "filters": selected,
+        "refine_enabled": refine,
+        "reference_filter": selected[0] if refine else None,
+        "preserve_nan": bool(ALIGNMENT_PRESERVE_NAN),
+        "footprint": "finite input after reprojection, before edge and hole repair",
+        "stale_outputs_allowed": stale,
+        "inputs": [
+            {
+                "path": str(p),
+                "size": p.stat().st_size,
+                "mtime_ns": p.stat().st_mtime_ns,
+            }
+            for p in fits_files
+        ],
+    }
+    _write_manifest(manifest_path, manifest)
 
     print(f"🎯 找到 {len(fits_files)} 個波段，計算全局畫布...")
+    print(f"🧭 第二階 astroalign 精修：{'啟用' if refine else '停用（純 WCS 投影）'}")
 
     hduls = [fits.open(f) for f in fits_files]
     sci_hdus = [h['SCI'] if 'SCI' in h else (h[1] if len(h)>1 else h[0]) for h in hduls]
@@ -183,27 +350,47 @@ def run_alignment(target: str):
 
         # ---------------------------------------------------------
         # ⭐️ 第二階：星點特徵精對齊
-        if reference_data is None:
+        if refine and reference_data is None:
             print("  📌 將此波段設為基準參考星圖 (Reference Image)")
             reference_data = aligned_data.copy()
-        else:
+        elif refine:
             aligned_data, footprint = _calculate_and_apply_shift(reference_data, aligned_data)
         # ---------------------------------------------------------
 
         print("  -> 邊緣清理與壞點修復...")
+        observed_mask = (footprint > 0.5) & np.isfinite(aligned_data)
         clean_data = _fix_nans_and_edges(aligned_data, footprint)
-        
-        new_header = synth_wcs.to_header()
-        with fits.open(f) as hdul:
-            for key in ['INSTRUME', 'FILTER', 'DETECTOR', 'EFFEXPTM']:
-                if key in hdul[0].header: # type: ignore
-                    new_header[key] = hdul[0].header[key] # type: ignore
 
-        fits.writeto(out_filename, clean_data, new_header, overwrite=True)
+        new_header = synth_wcs.to_header()
+        new_header["ALNREFIN"] = (refine, "astroalign refinement enabled")
+        new_header["ALNNAN"] = (bool(ALIGNMENT_PRESERVE_NAN), "outside footprint stored as NaN")
+        with fits.open(f) as hdul:
+            source_headers = [hdul[0].header]
+            if 'SCI' in hdul:
+                source_headers.append(hdul['SCI'].header)
+            for key in ['TELESCOP', 'INSTRUME', 'FILTER', 'PUPIL', 'DETECTOR',
+                        'EFFEXPTM', 'BUNIT']:
+                for source_header in source_headers:
+                    if key in source_header:
+                        new_header[key] = source_header[key]
+                        break
+
+        primary = fits.PrimaryHDU(clean_data, new_header)
+        footprint_hdu = fits.CompImageHDU(
+            observed_mask.astype(np.uint8), name="FOOTPRINT", compression_type="RICE_1"
+        )
+        footprint_hdu.header["MASKTYPE"] = ("OBSERVED", "Finite pixels before hole repair")
+        tmp_output = out_filename.with_suffix(out_filename.suffix + ".tmp")
+        fits.HDUList([primary, footprint_hdu]).writeto(tmp_output, overwrite=True)
+        os.replace(tmp_output, out_filename)
         print(f"  💾 儲存成功: {out_filename.name}")
 
-        del aligned_data, footprint, clean_data
+        del aligned_data, footprint, clean_data, observed_mask, primary, footprint_hdu
         gc.collect()
 
+    manifest["status"] = "complete"
+    manifest["completed_utc"] = datetime.now(timezone.utc).isoformat()
+    manifest["outputs"] = [str(output_dir / f"aligned_{filt}.fits") for filt in selected]
+    _write_manifest(manifest_path, manifest)
     print(f"\n🎉 {target} 全波段輪廓對齊完畢！")
     return True

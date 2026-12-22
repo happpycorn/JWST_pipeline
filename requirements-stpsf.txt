@@ -1,0 +1,3 @@
+# Keep this separate from requirements-jwst.txt: STPSF currently needs numpy<2.4.
+numpy<2.4
+stpsf==2.2.0

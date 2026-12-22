@@ -32,6 +32,7 @@ PCA，那些 0.0 會被當成真實測量值，在無覆蓋區產生假的跨波
 個波段的複製品。
 """
 import glob
+import os
 import re
 import time
 import warnings
@@ -44,7 +45,7 @@ try:
     from config import ROOT_DIR, PCA_TMP_DIR, PCA_CHUNK_ROWS
 except ImportError:  # 允許在沒有 config 的環境下被 import
     ROOT_DIR = Path(".")
-    PCA_TMP_DIR = Path("/tmp/jwst_pca_tmp")
+    PCA_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "pca"
     PCA_CHUNK_ROWS = 100
 
 NO_DATA = 0.0

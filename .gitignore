@@ -1,5 +1,7 @@
 __pycache__/*
 */__pycache__/*
+.pytest_cache/
+.claude/
 jwst_env/*
 
 pipeline_tasks.json
@@ -13,3 +15,11 @@ stpsf_env/*
 # 帶斜線的只擋目錄內容，擋不住連結本身。
 stpsf_data
 stpsf_data/*
+
+# Local scout backups, registration artifacts and observation products
+/pipeline_tasks.*.bak.json
+/fit_gaiadr3_ref.ecsv
+*.fits
+*.fits.gz
+*.fits.fz
+.ruff_cache/

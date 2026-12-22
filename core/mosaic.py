@@ -40,7 +40,7 @@ except ImportError:
     CHUNK_SIZE_LIMIT_MB = 4096
     PIPELINE_MAX_WORKERS = 3
     COADD_REPROJECT_WORKERS = 1
-    COADD_TMP_DIR = Path("/tmp/jwst_coadd_tmp")
+    COADD_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "coadd"
     CROP_DEC_RANGE = None
     EXCLUDE_FILE_PATTERNS = []
     TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD"]

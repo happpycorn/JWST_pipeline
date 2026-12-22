@@ -1,5 +1,7 @@
+import argparse
 import os
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 # ⚠️ config 必須在任何 core.* 之前 import：它會設定 CRDS_PATH / CRDS_SERVER_URL，
@@ -36,22 +38,87 @@ def deconvolve_band(target, task):
 
 
 def load_tasks(json_path="pipeline_tasks.json"):
-    if not os.path.exists(json_path):
+    try:
+        with open(json_path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
         print(f"❌ 找不到 {json_path}！請先執行 `python tools/scout.py --target 你的天體`")
         return None
-        
-    with open(json_path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"❌ 無法讀取任務檔 {json_path}: {type(exc).__name__}: {exc}")
+        return None
 
-def run_main():
+def _stage3_products(target, filt):
+    return sorted((Path(config.ROOT_DIR) / target / filt / "04_stage3").glob("*final_i2d.fits"))
+
+
+def _jsonable_config():
+    snapshot = {}
+    for name in dir(config):
+        if not name.isupper():
+            continue
+        value = getattr(config, name)
+        if isinstance(value, Path):
+            snapshot[name] = str(value)
+        elif isinstance(value, tuple):
+            snapshot[name] = list(value)
+        elif isinstance(value, (str, int, float, bool, list, dict)) or value is None:
+            snapshot[name] = value
+    return snapshot
+
+
+def _write_json_atomic(path, payload):
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def _start_run_manifest(target, tasks_path, active_tasks, options):
+    manifest_dir = Path(config.ROOT_DIR) / target / "_run_manifests"
+    manifest_dir.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    path = manifest_dir / f"run_{now.strftime('%Y%m%dT%H%M%SZ')}_{os.getpid()}.json"
+    payload = {
+        "schema_version": 1,
+        "status": "running",
+        "started_utc": now.isoformat(),
+        "target": target,
+        "task_source": str(Path(tasks_path).resolve()),
+        "selected_tasks": active_tasks,
+        "options": options,
+        "config": _jsonable_config(),
+        "band_status": {},
+    }
+    _write_json_atomic(path, payload)
+    return path, payload
+
+
+def run_main(tasks_path="pipeline_tasks.json", filters=None, align=False,
+             resume_postprocess=False, refine_alignment=False,
+             allow_stale_aligned=False, alignment_output_dir=None):
     print("🚀 啟動 JWST 企業級管線...")
+    if alignment_output_dir is not None:
+        if not align:
+            print("❌ --alignment-output-dir 必須搭配 --align。")
+            return 2
+        alignment_output_dir = Path(alignment_output_dir).absolute()
+        if alignment_output_dir.exists() or alignment_output_dir.is_symlink():
+            print(f"❌ 跨波段輸出目錄已存在：{alignment_output_dir}")
+            return 2
     
     # 1. 讀取作戰清單
-    data = load_tasks()
-    if not data: return
+    data = load_tasks(tasks_path)
+    if not data:
+        return 2
     
     target = data.get("target")
     tasks = data.get("tasks", [])
+    if not target or not isinstance(tasks, list):
+        print("❌ 任務檔必須包含非空 target 與 tasks 陣列。")
+        return 2
     # scout 階段實際用來查詢的座標/半徑。若 pipeline_tasks.json 是舊格式 (沒有這些
     # 欄位)，search 設為 None，讓 downloader 退回自行解析 target 名稱的舊行為；
     # 新格式底下 ra/dec 為 None 則代表當初是純 proposal_id 查詢，不加座標條件。
@@ -61,12 +128,47 @@ def run_main():
         "search_radius_arcmin": data.get("search_radius_arcmin"),
     } if "ra" in data else None
     
-    # 過濾出 enabled 為 True 的任務
-    active_tasks = [t for t in tasks if t.get("enabled") is True]
+    # 命令列明確指定波段時，以命令列為準；否則才採用 manifest 的 enabled。
+    if filters:
+        wanted = set(filters)
+        active_tasks = [t for t in tasks if t.get("filter") in wanted]
+        missing = wanted - {t.get("filter") for t in active_tasks}
+        if missing:
+            print(f"❌ 任務檔找不到指定波段：{', '.join(sorted(missing))}")
+            return 2
+    else:
+        active_tasks = [t for t in tasks if t.get("enabled") is True]
+
+    active_filters = [t.get("filter") for t in active_tasks]
+    duplicates = sorted({f for f in active_filters if active_filters.count(f) > 1})
+    if duplicates:
+        print(f"❌ 任務檔包含重複波段：{', '.join(duplicates)}")
+        return 2
     
     if not active_tasks:
         print("💨 所有任務皆為 disabled，無需執行。")
-        return
+        return 0
+
+    manifest_path, run_manifest = _start_run_manifest(
+        target,
+        tasks_path,
+        active_tasks,
+        {
+            "align": bool(align),
+            "resume_postprocess": bool(resume_postprocess),
+            "refine_alignment": bool(refine_alignment),
+            "allow_stale_aligned": bool(allow_stale_aligned),
+            "alignment_output_dir": (
+                str(alignment_output_dir) if alignment_output_dir is not None else None
+            ),
+        },
+    )
+
+    def record_band(filt, status, detail=None):
+        run_manifest["band_status"][filt] = {"status": status}
+        if detail:
+            run_manifest["band_status"][filt]["detail"] = detail
+        _write_json_atomic(manifest_path, run_manifest)
         
     print(f"🎯 目標天體: {target}")
     print(f"📋 共攔截到 {len(tasks)} 筆任務，其中 {len(active_tasks)} 筆已啟用等待執行。\n")
@@ -77,25 +179,48 @@ def run_main():
         prop_id = task['proposal_id']
         inst = task['instrument']
         filt = task['filter']
+        post_warnings = []
         
         print(f"▶️ [任務 {idx+1}/{len(active_tasks)}] 開始處理 {filt} ({inst} / Prop: {prop_id})")
         
-        # 步驟 A: 強韌下載 (自帶斷點續傳與重試)
-        uncal_files = download_uncal_data(target, task, search)
-        
-        if not uncal_files:
-            print(f"⏭️ 缺少檔案，跳過此任務。\n")
+        existing_products = _stage3_products(target, filt)
+        if len(existing_products) > 1:
+            print(f"⛔ {filt} 找到 {len(existing_products)} 個 Stage 3 成品，"
+                  "無法安全判定該用哪一個，跳過。\n")
+            record_band(filt, "blocked", f"found {len(existing_products)} Stage 3 products")
             continue
-            
-        # 步驟 B: Stage 1 & 2 (包含高階 Background2D 1/f 去雜訊)
-        result = run_stages_1_and_2(target, task, uncal_files)
-        if isinstance(result, tuple) and result[0] == 0:
-            print(f"⛔ {filt} 的 Stage 1&2 全部失敗（{result[1]} 個檔案），"
-                  f"跳過後續步驟。\n")
+        if existing_products and not resume_postprocess:
+            print(f"⏭️ {filt} 已有 Stage 3 成品，整個波段跳過；"
+                  "不會重複套用 self-blur 或覆寫後處理。\n")
+            record_band(filt, "skipped_existing")
             continue
-        
-        # 步驟 C: 客製化 Stage 3 (TweakReg 寬容對齊 + 中位數畫布疊合)
-        run_stage_3(target, task)
+
+        if existing_products:
+            print(f"🔁 {filt} 依 --resume-postprocess 跳過下載與 Stage 1–3，"
+                  "從既有成品接續後處理。")
+        else:
+            # 步驟 A: 強韌下載 (自帶斷點續傳與重試)
+            uncal_files = download_uncal_data(target, task, search)
+
+            if not uncal_files:
+                print(f"⏭️ 缺少檔案，跳過此任務。\n")
+                record_band(filt, "no_input_data")
+                continue
+
+            # 步驟 B: Stage 1 & 2 (包含高階 Background2D 1/f 去雜訊)
+            result = run_stages_1_and_2(target, task, uncal_files)
+            if isinstance(result, tuple) and result[0] == 0:
+                print(f"⛔ {filt} 的 Stage 1&2 全部失敗（{result[1]} 個檔案），"
+                      f"跳過後續步驟。\n")
+                record_band(filt, "stage12_failed", f"{result[1]} files failed")
+                continue
+
+            # 步驟 C: 客製化 Stage 3 (TweakReg 寬容對齊 + 中位數畫布疊合)
+            run_stage_3(target, task)
+            if not _stage3_products(target, filt):
+                print(f"⛔ {filt} 沒有產生 Stage 3 成品，跳過後處理。\n")
+                record_band(filt, "stage3_missing_product")
+                continue
 
         # 步驟 C.5: Stage 3.5 self-blur 去條紋 (標準 1/f 堆疊的第三層；
         # SIRS 在 Detector1 顧源頭，這裡收成品前的高頻殘留)。刻意放在解捲積
@@ -106,6 +231,7 @@ def run_main():
             except Exception as exc:
                 print(f"    ⚠️ {filt} self-blur 失敗，保留未去條紋的成品繼續: "
                       f"{type(exc).__name__}: {exc}")
+                post_warnings.append(f"selfblur: {type(exc).__name__}: {exc}")
 
         # 步驟 D: 解捲積 (理論 PSF)
         # 刻意放在 Stage 3 之後、跨波段對齊之前：對齊會重投影並內插，先解捲積
@@ -118,6 +244,7 @@ def run_main():
                 # 它才是後續所有步驟真正依賴的東西。
                 print(f"    ⚠️ {filt} 解捲積失敗，保留疊合成品繼續: "
                       f"{type(exc).__name__}: {exc}")
+                post_warnings.append(f"deconv: {type(exc).__name__}: {exc}")
 
         # 步驟 E: 清掉不再需要的中繼檔 (刻意排在解捲積之後，確定成品都產出了)
         if config.CLEANUP_AFTER_BAND:
@@ -126,15 +253,63 @@ def run_main():
             except Exception as exc:
                 print(f"    ⚠️ {filt} 清理失敗，中繼檔原樣保留: "
                       f"{type(exc).__name__}: {exc}")
+                post_warnings.append(f"cleanup: {type(exc).__name__}: {exc}")
 
         print(f"✅ 波段 {filt} 處理完成。\n")
+        record_band(
+            filt,
+            "complete_with_warnings" if post_warnings else "complete",
+            "; ".join(post_warnings) if post_warnings else None,
+        )
 
-    from core.alignment import run_alignment
-    print("\n" + "="*50)
-    print("🌐 進入最終階段：跨波段 WCS 全局對齊")
-    run_alignment(target)
-    
+    if align:
+        from core.alignment import run_alignment
+        print("\n" + "="*50)
+        print("🌐 依 --align 進入跨波段 WCS 全局對齊")
+        run_alignment(
+            target,
+            filters=[t["filter"] for t in active_tasks],
+            refine=refine_alignment,
+            allow_stale=allow_stale_aligned,
+            output_dir=alignment_output_dir,
+        )
+    else:
+        print("\n⏸️ 未指定 --align；不自動覆寫跨波段成品。"
+              "確認本次波段範圍後再執行 scripts/run_alignment_job.py。")
+
+    run_manifest["status"] = "complete"
+    run_manifest["completed_utc"] = datetime.now(timezone.utc).isoformat()
+    _write_json_atomic(manifest_path, run_manifest)
+    print(f"🧾 本次執行快照: {manifest_path}")
     print("🎉 所有管線任務調度完畢！")
+    return 0
+
+
+def _parse_args():
+    ap = argparse.ArgumentParser(description="JWST 多波段處理管線")
+    ap.add_argument("--tasks", default="pipeline_tasks.json", help="任務 JSON 路徑")
+    ap.add_argument("--filters", nargs="+", default=None,
+                    help="明確指定波段；未提供時只跑任務檔中 enabled=true 的項目")
+    ap.add_argument("--resume-postprocess", action="store_true",
+                    help="對已有 Stage 3 成品的波段明確接續 self-blur/deconv/cleanup")
+    ap.add_argument("--align", action="store_true",
+                    help="完成後對本次選取的波段做全局 WCS 投影；預設不自動執行")
+    ap.add_argument("--refine-alignment", action="store_true",
+                    help="實驗性啟用 astroalign 二次精修；預設只做 WCS 投影")
+    ap.add_argument("--allow-stale-aligned", action="store_true",
+                    help="允許 05_Aligned 留著本次範圍外的舊波段（不建議）")
+    ap.add_argument("--alignment-output-dir", type=Path,
+                    help="搭配 --align，將跨波段產品寫到尚未建立的目錄")
+    return ap.parse_args()
 
 if __name__ == "__main__":
-    run_main()
+    args = _parse_args()
+    raise SystemExit(run_main(
+        tasks_path=args.tasks,
+        filters=args.filters,
+        align=args.align,
+        resume_postprocess=args.resume_postprocess,
+        refine_alignment=args.refine_alignment,
+        allow_stale_aligned=args.allow_stale_aligned,
+        alignment_output_dir=args.alignment_output_dir,
+    ))

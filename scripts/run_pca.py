@@ -2,15 +2,15 @@
 Stage 6 驅動腳本：把 05_Aligned 的多波段成品做 PCA 降維。
 
 用法：
-    jwst_env/bin/python run_pca.py                       # 05_Aligned，前 3 個主成分
-    jwst_env/bin/python run_pca.py -n 5                  # 取前 5 個
-    jwst_env/bin/python run_pca.py -i 05_Cropped         # 換一批輸入 (相對 target)
-    jwst_env/bin/python run_pca.py -i /path/to/crops -p "*.fits" -o 06_PCA_crop
+    jwst_env/bin/python scripts/run_pca.py                       # 05_Aligned，前 3 個主成分
+    jwst_env/bin/python scripts/run_pca.py -n 5                  # 取前 5 個
+    jwst_env/bin/python scripts/run_pca.py -i 05_Cropped         # 換一批輸入 (相對 target)
+    jwst_env/bin/python scripts/run_pca.py -i /path/to/crops -p "*.fits" -o 06_PCA_crop
 
 星點層要用星雲層算出來的同一組基底投影，兩者的分數才落在同一組座標上、可以
 直接相加還原成整張圖：
 
-    jwst_env/bin/python run_pca.py -n 6 -i Croped -p "starmask_cropped_R_*.fits" \
+    jwst_env/bin/python scripts/run_pca.py -n 6 -i Croped -p "starmask_cropped_R_*.fits" \
         --mask-from "cropped_R_0*.fits" --project-with 06_PCA_starless_raw \
         --additive -o 06_PCA_stars_raw
 """

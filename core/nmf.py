@@ -37,6 +37,7 @@ N 個像素」的空間豐度圖，兩者都非負，符合輻射疊加原理。
 core.pca 的 _valid_mask，理由見那邊的說明，這裡不重複。
 """
 import time
+import os
 import warnings
 from pathlib import Path
 
@@ -47,7 +48,7 @@ try:
     from config import ROOT_DIR, NMF_TMP_DIR, NMF_CHUNK_ROWS
 except ImportError:  # 允許在沒有 config 的環境下被 import
     ROOT_DIR = Path(".")
-    NMF_TMP_DIR = Path("/tmp/jwst_nmf_tmp")
+    NMF_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "nmf"
     NMF_CHUNK_ROWS = 200
 
 # 檔案發現、波段名稱還原 (Siril R_00001 對應表)、分塊掃描、有效像素判斷都跟

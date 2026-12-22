@@ -103,9 +103,9 @@ def scout_target(target_name: str = None, radius_arcmin: float = DEFAULT_SEARCH_
     print("="*50 + "\n")
 
 if __name__ == "__main__":
-    # example: python scout.py --target SN2024ggi
-    # example: python scout.py --proposal 5114                      (略過名稱解析，直接查計畫編號)
-    # example: python scout.py --target "LHA 120-N 159" --proposal 5114  (座標 + 計畫編號雙重過濾)
+    # example: jwst_env/bin/python tools/scout.py --target SN2024ggi
+    # example: jwst_env/bin/python tools/scout.py --proposal 5114
+    # example: jwst_env/bin/python tools/scout.py --target "LHA 120-N 159" --proposal 5114
     parser = argparse.ArgumentParser(description="JWST 觀測資料偵察兵 (Scout Phase)")
     parser.add_argument(
         "--target",

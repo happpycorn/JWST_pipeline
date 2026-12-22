@@ -57,11 +57,15 @@ CHUNK_SIZE_LIMIT_MB = 4096
 # ROOT_DIR (它在 WSL 掛載的 Windows 磁碟機上，走 9p 協定)。實測過 numpy 在
 # 9p 掛載點上對這種大陣列會直接丟 OSError: [Errno 5] Input/output error，
 # 換成這裡 (系統原生的 ext4) 才能正常建立。最終疊合完的圖還是存回 ROOT_DIR。
-COADD_TMP_DIR = Path("/tmp/jwst_coadd_tmp")
+# UID 隔離是必要的：同一台 WSL 曾由 root 跑過管線，留下 root:root 的共用
+# /tmp/jwst_*，後續一般帳號會在 np.memmap 建檔時得到 PermissionError。
+_TMP_UID = getattr(os, "getuid", lambda: "user")()
+LOCAL_TMP_ROOT = Path("/tmp") / f"jwst_uid{_TMP_UID}"
+COADD_TMP_DIR = LOCAL_TMP_ROOT / "coadd"
 
 # Stage 6 (PCA) 的暫存，跟上面同樣的理由放在原生 ext4：三個主成分的輸出各約
 # 970 MB，總共 2.9 GB，用 np.memmap 逐塊寫進來、全部填完才轉存成 FITS。
-PCA_TMP_DIR = Path("/tmp/jwst_pca_tmp")
+PCA_TMP_DIR = LOCAL_TMP_ROOT / "pca"
 
 # PCA 每次處理幾列。15 個波段 × 242 Mpix × float64 = 29 GB，一次載不進 11GB
 # 的記憶體，所以協方差累加與投影都是逐橫帶做。100 列時單帶約 15 × 100 ×
@@ -71,7 +75,7 @@ PCA_CHUNK_ROWS = 100
 # core/nmf.py (Spectral-Smooth NMF 解混) 的暫存與分塊列數，理由跟上面 PCA 的
 # 兩項一樣：暫存要放原生 ext4，分塊是為了大畫布塞不進 11GB 記憶體。NMF 波段
 # 數通常比 PCA 少 (只挑幾個有物理意義的濾鏡)，所以沿用同一個列數預設也夠用。
-NMF_TMP_DIR = Path("/tmp/jwst_nmf_tmp")
+NMF_TMP_DIR = LOCAL_TMP_ROOT / "nmf"
 NMF_CHUNK_ROWS = 200
 
 # ==========================================
@@ -86,8 +90,9 @@ NMF_CHUNK_ROWS = 200
 STPSF_PYTHON = Path(__file__).parent / "stpsf_env" / "bin" / "python"
 STPSF_DATA = REFERENCE_DIR / "stpsf_data" / "stpsf-data"
 
-# Stage 3 疊合完是否自動接著做解捲積。
-DECONV_ENABLED = True
+# Richardson-Lucy 對 PSF 與迭代次數很敏感，容易產生振鈴或不自然的尖峰，
+# 因此主管線預設不自動執行。需要時可用 scripts/run_deconv.py 個別測試。
+DECONV_ENABLED = False
 
 # Richardson-Lucy 的迭代次數。
 #
@@ -394,9 +399,25 @@ BG_MATCH_STAT_LSIGMA = 4.0
 BG_MATCH_STAT_USIGMA = 4.0
 BG_MATCH_STAT_BINWIDTH = 0.1
 
-# 跨波段對齊 (astroalign) 找星參數
+# 跨波段對齊。Stage 3 已經用 Gaia 做過絕對 WCS 對齊，跨波段階段的必要工作
+# 只是重投影到同一張畫布。不同濾鏡的亮結未必是同一批物理天體，因此
+# astroalign 不再預設啟用；要做診斷實驗時由命令列明確打開，且仍須通過下面
+# 的幾何 sanity checks。
+ALIGNMENT_REFINE_ENABLED = False
 ALIGNMENT_DETECT_SIGMA = 5.0          # 標準門檻 (背景之上幾個標準差)
 ALIGNMENT_DETECT_SIGMA_RELAXED = 2.5  # 找不到星點時的寬容重試門檻
 ALIGNMENT_FWHM_PIX = 3.0              # DAOStarFinder 星點 FWHM 估計值 (合成 WCS 畫布像素)
 ALIGNMENT_MIN_SOURCES = 4             # 觸發 find_transform 所需最少星點數
 ALIGNMENT_MAX_CONTROL_POINTS = 200    # 找星數量上限
+
+# WCS 投影後理論上只應剩下很小的殘差。astroalign 回傳的是含旋轉/尺度的完整
+# similarity transform，不能只看 translation 欄位；程式會量變換在畫布中心與
+# 四角造成的實際位移，任何一項超標就拒絕套用、退回純 WCS 投影。
+ALIGNMENT_MAX_DISPLACEMENT_PIX = 3.0
+ALIGNMENT_MAX_ROTATION_DEG = 0.10
+ALIGNMENT_MAX_SCALE_FRAC = 0.002
+ALIGNMENT_MAX_MATCH_RMS_PIX = 1.0
+
+# 對齊畫布外保留 NaN，讓下游能區分「沒有觀測」與「真實零通量」。另會在
+# aligned FITS 裡寫入壓縮的 FOOTPRINT extension，供不方便處理 NaN 的工具使用。
+ALIGNMENT_PRESERVE_NAN = True

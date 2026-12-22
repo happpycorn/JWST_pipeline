@@ -205,54 +205,81 @@ def _offsets_cache_path_for(tweakreg_files: list):
     """
     最終解出來的 offset 快取，跟中斷檢查點放在同一個目錄下。
 
-    🌟 檔名帶上「這批檔案清單」的雜湊：同一個 Stage 3 目錄有可能被不同批次跑到
-    (例如只抓其中幾十張出來做驗證)，如果所有批次共用同一個快取檔名，後跑的小批
-    次會把先前那份完整批次的快取整個蓋掉。快取內容本身有檔案清單檢查、不會被誤
-    用算錯，但代價是下次跑完整批得從頭重算幾千組配對 (768 張是 8385 組，實測要
-    一個多小時)。加上雜湊之後各批次各有各的快取，互不干擾。
-
-    注意：配對檢查點 (_bg_match_checkpoint.jsonl) 刻意不做這件事 —— 它存的是
-    「第 i 張跟第 j 張之間的背景落差」，這個值跟同批還有哪些檔案無關，所以不同
-    批次之間本來就可以互相沿用，共享一份反而省時間。
+    檔名帶上「這批輸入的檔名 + size + mtime_ns」雜湊。只用檔名不夠：self-blur
+    會原地修改 tweakreg，TweakReg 重跑也會覆寫同名檔；內容變了就必須重算背景
+    落差。offset cache 與 pair checkpoint 都綁同一份版本簽章，避免靜默沿用舊值。
     """
     if not tweakreg_files:
         return None
-    names = sorted(os.path.basename(f) for f in tweakreg_files)
-    key = hashlib.sha1("\n".join(names).encode()).hexdigest()[:12]
+    signatures = _input_signatures(tweakreg_files)
+    key = _signature_key(signatures)
     return Path(tweakreg_files[0]).parent / f"_bg_offsets_cache_{key}.json"
 
 
-def _load_offsets_cache(cache_path, expected_filenames):
+def _input_signatures(paths):
+    """用檔名、大小與 mtime 辨識實際內容版本，避免同名覆寫後誤用舊快取。"""
+    signatures = []
+    for value in sorted(paths, key=lambda p: os.path.basename(p)):
+        path = Path(value)
+        stat = path.stat()
+        signatures.append({
+            'file': path.name,
+            'size': stat.st_size,
+            'mtime_ns': stat.st_mtime_ns,
+        })
+    return signatures
+
+
+def _signature_key(signatures):
+    encoded = json.dumps(signatures, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha1(encoded).hexdigest()[:12]
+
+
+def _load_offsets_cache(cache_path, expected_signatures):
     """
-    讀取上次已經成功解完的背景 offset。只有在檔案清單 (檔名集合) 跟這次要
-    處理的完全一致時才採用——這樣即使 Stage 3 在配對算完「之後」的其他步驟
-    (例如疊合時) 才失敗，重跑也不用把整個配對+求解再花一次時間重來一遍。
+    讀取上次已經成功解完的背景 offset。只有輸入簽章（檔名、大小、mtime）
+    跟這次完全一致時才採用——Stage 3 若只在後續疊合失敗，可以省下重算；
+    但同名檔內容更新時一定視為不同輸入。
     """
     if cache_path is None or not cache_path.exists():
         return None
     try:
         with open(cache_path, 'r') as f:
             data = json.load(f)
-        if sorted(data.get('files', [])) != sorted(expected_filenames):
-            return None  # 檔案清單對不上 (不同批次/濾鏡)，這份快取不適用
-        return data['offsets']
+        # v1/v2 沒把實際檔案版本納入身分；同名 tweakreg 被 self-blur 或重跑覆寫
+        # 後仍可能誤中舊快取。保留舊檔，但一律視為 cache miss。
+        if data.get('schema_version') != 3:
+            return None
+        if data.get('input_signatures') != expected_signatures:
+            return None
+        return data
     except Exception:
         return None
 
 
-def _save_offsets_cache(cache_path, filenames, offsets):
+def _save_offsets_cache(cache_path, input_signatures, filenames, offsets, diagnostics):
     if cache_path is None:
         return
-    data = {'files': filenames, 'offsets': {fn: float(o) for fn, o in zip(filenames, offsets)}}
-    with open(cache_path, 'w') as f:
-        json.dump(data, f)
+    data = {
+        'schema_version': 3,
+        'input_signatures': input_signatures,
+        'files': filenames,
+        'offsets': {fn: float(o) for fn, o in zip(filenames, offsets)},
+        'diagnostics': diagnostics,
+    }
+    tmp = cache_path.with_suffix(cache_path.suffix + '.tmp')
+    with open(tmp, 'w') as f:
+        json.dump(data, f, indent=2)
+        f.write('\n')
+    os.replace(tmp, cache_path)
 
 
 def _checkpoint_path_for(tweakreg_files: list):
-    """檢查點檔案跟著這批 _tweakreg.fits 放在同一個 Stage 3 目錄下。"""
+    """檢查點也綁定輸入版本；同名檔內容更新後不能沿用舊的 pair differences。"""
     if not tweakreg_files:
         return None
-    return Path(tweakreg_files[0]).parent / "_bg_match_checkpoint.jsonl"
+    key = _signature_key(_input_signatures(tweakreg_files))
+    return Path(tweakreg_files[0]).parent / f"_bg_match_checkpoint_{key}.jsonl"
 
 
 def _load_checkpoint(checkpoint_path):
@@ -297,6 +324,25 @@ def _pairwise_diff_task(i, j):
 
 def _solve_global_offsets(n_slices, match_records):
     """建立稀疏矩陣並用 LSQ 解出每個切片的絕對背景 Offset"""
+    if n_slices < 1:
+        raise ValueError("n_slices 必須大於 0")
+
+    uf = _UnionFind(n_slices)
+    for idx_A, idx_B, diff in match_records:
+        if not np.isfinite(diff):
+            raise RuntimeError(f"背景約束 ({idx_A}, {idx_B}) 不是有限值: {diff}")
+        uf.union(idx_A, idx_B)
+    component_sizes = {}
+    for idx in range(n_slices):
+        root = uf.find(idx)
+        component_sizes[root] = component_sizes.get(root, 0) + 1
+    if len(component_sizes) != 1:
+        sizes = sorted(component_sizes.values(), reverse=True)
+        raise RuntimeError(
+            f"有效背景約束只形成 {len(sizes)} 個不連通群組（大小 {sizes}）；"
+            "每個孤島的零點無法互相比較，拒絕產生任意 offsets"
+        )
+
     n_matches = len(match_records)
     
     # 方程式: O_B - O_A = diff
@@ -314,6 +360,60 @@ def _solve_global_offsets(n_slices, match_records):
     
     result = lsqr(A.tocsr(), b) # type: ignore
     return result[0]
+
+
+def _solution_diagnostics(offsets, match_records, filenames):
+    """建立可留存的殘差摘要，讓矩形接縫能反查到具體 tile/edge。"""
+    offsets = np.asarray(offsets, dtype=float)
+    residuals = np.array([
+        (offsets[j] - offsets[i]) - float(diff)
+        for i, j, diff in match_records
+    ], dtype=float)
+    degrees = np.zeros(len(filenames), dtype=int)
+    for i, j, _ in match_records:
+        degrees[i] += 1
+        degrees[j] += 1
+
+    if residuals.size:
+        abs_residuals = np.abs(residuals)
+        residual_summary = {
+            'rms': float(np.sqrt(np.mean(residuals ** 2))),
+            'abs_p50': float(np.percentile(abs_residuals, 50)),
+            'abs_p95': float(np.percentile(abs_residuals, 95)),
+            'abs_max': float(np.max(abs_residuals)),
+        }
+        worst_indices = np.argsort(abs_residuals)[-20:][::-1]
+    else:
+        residual_summary = {'rms': 0.0, 'abs_p50': 0.0, 'abs_p95': 0.0, 'abs_max': 0.0}
+        worst_indices = []
+
+    worst_edges = []
+    for edge_idx in worst_indices:
+        i, j, diff = match_records[int(edge_idx)]
+        worst_edges.append({
+            'file_a': filenames[i],
+            'file_b': filenames[j],
+            'measured_b_minus_a': float(diff),
+            'solved_b_minus_a': float(offsets[j] - offsets[i]),
+            'residual': float(residuals[edge_idx]),
+        })
+
+    return {
+        'n_slices': len(filenames),
+        'n_edges': len(match_records),
+        'offset_min': float(np.min(offsets)),
+        'offset_median': float(np.median(offsets)),
+        'offset_max': float(np.max(offsets)),
+        'degree_min': int(np.min(degrees)),
+        'degree_median': float(np.median(degrees)),
+        'degree_max': int(np.max(degrees)),
+        'residual': residual_summary,
+        'per_file': [
+            {'file': name, 'offset': float(offset), 'degree': int(degree)}
+            for name, offset, degree in zip(filenames, offsets, degrees)
+        ],
+        'worst_edges': worst_edges,
+    }
 
 def equalize_backgrounds(tweakreg_files: list) -> list:
     """
@@ -348,17 +448,24 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
         return [(s['data'], s['wcs']) for s in slices]
 
     filenames = [s['file'] for s in slices]
+    input_signatures = _input_signatures(tweakreg_files)
     offsets_cache_path = _offsets_cache_path_for(tweakreg_files)
-    cached_offsets_by_name = _load_offsets_cache(offsets_cache_path, filenames)
+    cached_solution = _load_offsets_cache(offsets_cache_path, input_signatures)
     # 兩個分支都可能用到，先算好路徑；沒進到配對分支的話底下就是單純的
     # 「檢查有沒有殘留的舊檢查點、有的話清掉」。
     checkpoint_path = _checkpoint_path_for(tweakreg_files)
 
-    if cached_offsets_by_name is not None:
+    if cached_solution is not None:
         # 上次已經完整解出這批檔案的 offset 了 (只是後面疊合階段才失敗)，
         # 直接沿用，省掉整段配對 + reproject_interp + 求解，可能省下數小時。
         print(f"    💾 偵測到背景 offset 快取，檔案清單完全吻合，直接沿用、跳過重新配對。")
-        offsets = np.array([cached_offsets_by_name[fn] for fn in filenames])
+        offsets = np.array([cached_solution['offsets'][fn] for fn in filenames])
+        diagnostics = cached_solution.get('diagnostics', {})
+        if diagnostics:
+            residual = diagnostics.get('residual', {})
+            print(f"    📊 快取診斷：edge residual RMS={residual.get('rms', float('nan')):.6g}，"
+                  f"P95={residual.get('abs_p95', float('nan')):.6g}，"
+                  f"max={residual.get('abs_max', float('nan')):.6g}")
     else:
         # --- 🌟 快取每張圖的 footprint，避免原本 O(n^2) 次重複的 WCS 邊界計算 ---
         # (footprint 只跟這張圖自己的 WCS/尺寸有關，跟配對對象無關，每張圖只需要算一次)
@@ -393,7 +500,7 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
             key = (slices[i]['file'], slices[j]['file'])
             if key in done_map:
                 diff = done_map[key]
-                if diff is not None:
+                if diff is not None and np.isfinite(diff):
                     match_records.append((i, j, diff))
             else:
                 pairs_to_run.append((i, j))
@@ -415,7 +522,7 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
                         i, j = futures[future]
                         try:
                             _, _, diff = future.result()
-                            if diff is not None:
+                            if diff is not None and np.isfinite(diff):
                                 match_records.append((i, j, diff))
                             _append_checkpoint(checkpoint_path, slices[i]['file'], slices[j]['file'], diff)
                         except Exception as e:
@@ -426,7 +533,15 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
 
         print(f"    ⚖️ 成功建立 {len(match_records)} 個有效邊界約束，求解全局最小平方法...")
         offsets = _solve_global_offsets(n_slices, match_records)
-        _save_offsets_cache(offsets_cache_path, filenames, offsets)
+        diagnostics = _solution_diagnostics(offsets, match_records, filenames)
+        residual = diagnostics['residual']
+        print(f"    📊 解算診斷：edge residual RMS={residual['rms']:.6g}，"
+              f"P95={residual['abs_p95']:.6g}，max={residual['abs_max']:.6g}；"
+              f"offset 範圍 [{diagnostics['offset_min']:.6g}, "
+              f"{diagnostics['offset_max']:.6g}]")
+        _save_offsets_cache(
+            offsets_cache_path, input_signatures, filenames, offsets, diagnostics
+        )
 
     print("    ✨ 套用背景 Offset 修正...")
     # 🌟 一邊做一邊把原始那份放掉：扣掉 offset 會產生一份新陣列，如果做完整輪
