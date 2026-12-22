@@ -19,6 +19,7 @@ def parser():
     for name, description, inputs in [
         ("star-model", "Render a measured PSF and x,y,flux CSV on a band grid", ["band"]),
         ("subtract-stars", "Subtract a same-grid model and retain signed residuals", ["band", "model"]),
+        ("restore", "Regularized 53A or 53B restoration on one linear starless band", ["image"]),
         ("rgb", "Stack three single bands as RGB without stretching", ["red", "green", "blue"]),
         ("recolor", "Combine display luminance with RGB chromaticity in [0,1]", ["luminance", "color"]),
         ("screen", "Blend two display RGB layers in [0,1]", ["nebula", "stars"]),
@@ -29,6 +30,13 @@ def parser():
         if name == "star-model":
             cmd.add_argument("--psf", type=Path, required=True, help="Odd centered PSF in band pixels")
             cmd.add_argument("--catalog", type=Path, required=True, help="CSV with zero-based x,y,flux")
+        if name == "restore":
+            cmd.add_argument("--psf", type=Path, required=True, help="2D PSF or BANDn cube")
+            cmd.add_argument("--band", help="Filter label for a PSF cube")
+            cmd.add_argument("--mode", choices=("A", "B"), required=True,
+                             help="A for independent gain, B for the common target")
+            cmd.add_argument("--noise", type=float, help="Faint-tile scatter, paired with --mid")
+            cmd.add_argument("--mid", type=float, help="Typical positive intensity, paired with --noise")
         cmd.set_defaults(inputs=inputs)
         cmd.add_argument("-o", "--output", required=True, type=Path, help="Fresh output FITS")
     return ap
@@ -75,7 +83,7 @@ def run(args):
 
         # Disk-backed output keeps working memory bounded on large mosaics.
         scratch = Path(stack.enter_context(TemporaryDirectory(dir=args.output.parent)))
-        out_shape = shape if op in ("star-model", "subtract-stars") else (3, *shape)
+        out_shape = shape if op in ("star-model", "subtract-stars", "restore") else (3, *shape)
         result = np.memmap(scratch / "pixels", dtype=">f4", mode="w+", shape=out_shape)
         valid = np.memmap(scratch / "valid", dtype="uint8", mode="w+", shape=shape)
         if op == "star-model":
@@ -97,6 +105,8 @@ def run(args):
             tile = result[..., rows, :]
             if op == "subtract-stars":
                 tile[:] = blocks[0] - blocks[1]
+            elif op == "restore":
+                tile[:] = blocks[0]
             elif op == "rgb":
                 tile[:] = np.stack(blocks)
             elif op == "recolor":
@@ -120,6 +130,11 @@ def run(args):
                     header[key] = headers[0][key]
         else:
             header["CHANNELS"] = "RGB"
+        if op == "restore":
+            from .restoration import restore
+
+            header.update(restore(result, args, headers[0], grids[0]))
+            header.add_history("Regularized display restoration before spectral fitting.")
         header["LAYER"] = op
         for key, value in vars(args).items():
             if isinstance(value, Path) and key != "output":

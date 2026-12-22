@@ -25,7 +25,7 @@ jwst_env/bin/python -m Toolkit --help
 PYTHONDONTWRITEBYTECODE=1 jwst_env/bin/python -m unittest discover -s tests -v
 ```
 
-The five standalone [FITS operations](Toolkit/README.md#fits-layer-conventions) only require NumPy, SciPy and Astropy. Tests use synthetic inputs. To generate theoretical PSFs, create a separate environment for STPSF's NumPy requirement and set `STPSF_PATH` to its reference directory. See Stage 7 in [the log](NOTES.md).
+Of the six standalone [FITS operations](Toolkit/README.md#fits-layer-conventions), five use only NumPy, SciPy and Astropy. The per-band `restore` command also needs OpenCV from `n159/requirements.txt`. Tests use synthetic inputs. To generate theoretical PSFs, create a separate environment for STPSF's NumPy requirement and set `STPSF_PATH` to its reference directory. See Stage 7 in [the log](NOTES.md).
 
 ```bash
 python3.12 -m venv stpsf_env

@@ -2,6 +2,10 @@
 
 [Toolkit](README.md) · [Compare the algorithms](../Experience/Topics/restoration.md) · [Stars](stars.md)
 
+For linear, starless bands with calibrated PSFs, go to [53A/B](#restore-a-starless-band).
+
+## Richardson–Lucy on a mosaic
+
 The default driver leaves deconvolution off. [run_deconv.py](../scripts/run_deconv.py) accepts one 2D FITS with pixels in HDU 0 or 1. For a mosaic with isolated stars, start on its native grid before cross-filter resampling. Set `IMAGE` to the input and use new output directories.
 
 ```bash
@@ -23,3 +27,27 @@ stpsf_env/bin/python tools/make_psf.py --instrument NIRCam --filter F115W \
 ```
 
 Check pixel scale, rotation and effective width against real stars before using `--psf`. The [N159 53A/B approach](../Experience/Topics/restoration.md#starless-bands-on-the-final-grid) instead uses regularized corrections on individual starless bands. Its kernel calibration and saved layers are external. Choose one branch per trial to avoid sharpening twice.
+
+## Restore a starless band
+
+The [standalone 53A/B implementation](restoration.py) runs after star subtraction and before spectral fitting. It requires OpenCV from [the N159 dependencies](../n159/requirements.txt). Use a linear, positive-background working image, preserving signed pixels and original coverage. Start both trials with the same input.
+
+- **A** limits gain using that filter's measured width. Try this to retain fine detail.
+- **B** aims for a shared response in output pixels. It can soften short-wavelength bands. The historical goal has a nominal FWHM of about 4.88 pixels. Local gain limits and the individual PSFs prevent an exact match.
+
+For the archived N159 data, set `D` to the external `Proposal 5114/53_N159_BandPSF` directory. These commands write independent working layers to the current directory.
+
+```bash
+for mode in A B; do
+  jwst_env/bin/python -m Toolkit restore "${D:?}/bands/F212N.fits" \
+    --psf "$D/PSF53.fits" --band F212N --mode "$mode" -o "F212N-53$mode.fits" || break
+done
+```
+
+For another field use a **new** PSF on that image's grid. If it is a single 2D FITS omit `--band`. The command also reads a stack labeled with `BAND1`, `BAND2`, etc. Supply an odd, centered, centrosymmetric PSF core, preferably 37 × 37. A checks the central profile out to eight pixels. A supplied `PSFPIXSC` or `PIXSCALE` in arcseconds must agree with the celestial grid to within 1%. Check scale yourself if either side lacks metadata. The N159 tuning is a starting point for display trials on another field.
+
+The command estimates noise from faint, fully covered 128 × 128 tiles. It requires at least ten usable tiles. For a crop, pass `--noise` and `--mid` together from a representative run on the **same layer and scale**. They are stored in `R53NOISE` and `R53MID`. Keep the original footprint. A 53 × 53 correction is suppressed across gaps. Inspect correction images, rings, seams and dark regions before combining bands. The result is a float32 working layer for display.
+
+### Replay check
+
+With the archived `PSF53.fits`, all 18 float32 correction kernels (nine filters, two modes) matched the external `recipe/transfer.py` exactly. For F212N, both full-frame outputs matched `recipe/band_restore.py` over 10,400 × 11,616 pixels including the finite mask. The sampled noise and median were 2.36707258 and 20.02611446 in that image's working units. This checks restoration up to the handoff to spectral fitting. PSF calibration, residual repair, component fitting and tone mapping have their own dependencies.

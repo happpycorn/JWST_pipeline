@@ -31,6 +31,8 @@ The [Stage 7 log](../../NOTES.md) records F115W widths of 1.95 px for STPSF and 
 
 N159 tested **alternative** branches. Version 51B was the control. Version 52B restored the combined luminance. Version 53 restored each starless band **before** fitting the six components. Applying both would sharpen twice.
 
+For just the core 53A/B operation, [run the standalone command](../../Toolkit/restoration.md#restore-a-starless-band) on a linear band with its measured PSF.
+
 Under the external `Proposal 5114/53_N159_BandPSF/` directory, inspect these files first.
 
 | Files | Decision |
