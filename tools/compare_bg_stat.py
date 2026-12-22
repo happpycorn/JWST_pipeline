@@ -1,20 +1,10 @@
 #!/usr/bin/env python3
-"""
-比較背景配對用的統計量：現行 median (sigma=3, maxiters=3) vs 模擬官方
-skymatch 的 mode (nclip=5, lsig=usig=4.0, binwidth=0.1，仿 stsci.imagestats
-的直方圖峰值估計)。
+"""Compare clipped median and the pipeline mode on identical overlap pixels.
 
-同一批真實重疊像素只做一次 reproject_interp，兩種統計量都從同一份重疊
-陣列算出來，避免重複投影浪費時間，也保證是公平比較（差異只來自統計量
-本身，不是重新取樣引入的雜訊）。
-
-刻意單執行緒、逐對載入資料，不像正式 pipeline 一次把整批全部載進記憶體
-── 現在 Terzan 5 主管線還在同一台 11GB RAM 的機器上跑，這個分析不該跟
-正式流程搶記憶體害它被 OOM killer 打斷。跑起來會比正式管線的平行版慢，
-但這只是一次性驗證用，不追求速度。
+Read one pair of detector slices at a time. This measures relative graph
+consistency. A lower residual alone does not prove the sky is flat.
 """
 import sys
-import glob
 import json
 import argparse
 import warnings
@@ -24,55 +14,13 @@ import numpy as np
 from astropy.io import fits
 from astropy.stats import sigma_clip
 from reproject import reproject_interp
-from jwst import datamodels
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core.graph_bg_matcher import _get_footprint, _select_matching_edges, _solve_global_offsets
-
-BAND_DIR = Path("/mnt/d/Processed_JWST_Data/Terzan 5/F277W/04_stage3")
-K_NEIGHBORS = 10
-SUBSET_LIMIT = 48  # 只取空間上連續的一小塊，避免跟主管線搶記憶體/CPU 搶好幾小時
-OUT_JSON = Path("/tmp/claude-0/-home-corn-JWST/17cb4e62-1d04-4f01-92d0-acc11130d7c5/scratchpad/bg_stat_compare.json")
-
-
-def _robust_mode(arr, nclip=5, lsig=4.0, usig=4.0, binwidth=0.1):
-    """
-    仿 stsci.imagestats 的 mode 估計（jwst 官方 skymatch 預設用的統計量）：
-    先做 nclip 輪 sigma-clipping 收斂出 mean/std，binwidth 用「收斂後的
-    std」換算成實際 bin 寬度，min/max 則用原始未裁切陣列的全範圍去建直
-    方圖（跟官方 C 實作一致：clip 只用來決定 bin 寬度，直方圖統計仍吃全部
-    像素），取峰值 bin 後用左右鄰居的高度差做拋物線內插，得到次 bin 解析
-    度的眾數估計。
-    """
-    arr = arr[np.isfinite(arr)]
-    if arr.size < 20:
-        return float("nan")
-    mean, std = float(np.mean(arr)), float(np.std(arr))
-    lo, hi = float(arr.min()), float(arr.max())
-    for _ in range(nclip):
-        clipmin, clipmax = mean - lsig * std, mean + usig * std
-        sel = (arr >= clipmin) & (arr <= clipmax)
-        if sel.sum() < 20:
-            break
-        mean, std = float(arr[sel].mean()), float(arr[sel].std())
-        if std <= 0:
-            break
-
-    hwidth = binwidth * std
-    drange = hi - lo
-    if hwidth <= 0 or drange <= 0 or hwidth > drange:
-        return mean
-    nbins = int(drange / hwidth) + 1
-    dz = drange / (nbins - 1) if nbins > 1 else drange
-    hist, _ = np.histogram(arr, bins=nbins, range=(lo, lo + dz * nbins))
-    peak = int(np.argmax(hist))
-    if peak == 0 or peak == nbins - 1:
-        return lo + (peak + 0.5) * hwidth
-    dh1, dh2 = float(hist[peak] - hist[peak - 1]), float(hist[peak] - hist[peak + 1])
-    denom = dh1 + dh2
-    frac = 0.5 * (dh1 - dh2) / denom if denom != 0 else 0.5
-    return lo + (peak + frac) * hwidth
-
+import config  # Establish CRDS paths before importing JWST.
+from jwst import datamodels
+from core.graph_bg_matcher import (
+    _get_footprint, _robust_mode, _select_matching_edges, _solve_global_offsets,
+)
 
 def _load_slice(f):
     with datamodels.open(f) as model:
@@ -84,14 +32,22 @@ def _load_slice(f):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--limit", type=int, default=SUBSET_LIMIT,
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("stage3", type=Path, help="Directory with *_tweakreg.fits slices")
+    ap.add_argument("--output", type=Path, required=True, help="New JSON report")
+    ap.add_argument("--limit", type=int, default=48,
                      help="只取空間上連續的這麼多張切片做比較 (0=全部)")
-    ap.add_argument("--k", type=int, default=K_NEIGHBORS)
+    ap.add_argument("--k", type=int, default=10)
     args = ap.parse_args()
 
-    all_files = sorted(glob.glob(str(BAND_DIR / "*_tweakreg.fits")))
-    print(f"band 共 {len(all_files)} 個切片 (來源: {BAND_DIR})")
+    if args.output.exists():
+        ap.error(f"Refusing to replace {args.output}")
+    if args.limit < 0 or args.limit == 1 or args.k < 1:
+        ap.error("Use --limit 0 or at least 2, and --k at least 1")
+    all_files = sorted(str(p) for p in args.stage3.glob("*_tweakreg.fits"))
+    if len(all_files) < 2:
+        ap.error("Need at least two *_tweakreg.fits slices")
+    print(f"{len(all_files)} slices in {args.stage3}")
 
     all_footprints, all_shapes = [], []
     for f in all_files:
@@ -150,6 +106,8 @@ def main():
 
     print(f"有效配對: {len(median_records)} / {len(candidate_pairs)}")
 
+    if not median_records:
+        ap.error("No usable overlaps with at least 100 common pixels")
     diffs_med = np.array([r[2] for r in median_records])
     diffs_mode = np.array([r[2] for r in mode_records])
     delta = diffs_mode - diffs_med
@@ -179,6 +137,11 @@ def main():
     print(f"  標準差 {off_delta.std():.6f}  最大 |差異| {np.max(np.abs(off_delta)):.6f}")
 
     out = {
+        "slices": [Path(f).name for f in files],
+        "k": args.k,
+        "mode_config": {k: v for k, v in vars(config).items() if k.startswith("BG_MATCH_STAT_")},
+        "offsets_median": offsets_med.tolist(),
+        "offsets_mode": offsets_mode.tolist(),
         "n_slices": n, "n_pairs": len(median_records),
         "diff_delta_mean": float(delta.mean()), "diff_delta_std": float(delta.std()),
         "diff_delta_frac_over_1e-3": float(np.mean(np.abs(delta) > 0.001)),
@@ -186,10 +149,10 @@ def main():
         "offset_delta_std": float(off_delta.std()),
         "offset_delta_max": float(np.max(np.abs(off_delta))),
     }
-    OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    with open(OUT_JSON, "w") as fh:
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with open(args.output, "x") as fh:
         json.dump(out, fh, indent=2)
-    print(f"\n結果已存到 {OUT_JSON}")
+    print(f"\n結果已存到 {args.output}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,42 @@
+{
+  "slices": [
+    "jw06785001001_02101_00003_nrcb1_amp0_tweakreg.fits",
+    "jw06785001001_02101_00002_nrcb3_amp3_tweakreg.fits",
+    "jw06785001001_02101_00006_nrcb4_amp3_tweakreg.fits",
+    "jw06785001001_02101_00005_nrcb2_amp0_tweakreg.fits",
+    "jw06785001001_02101_00003_nrcb3_amp3_tweakreg.fits",
+    "jw06785001001_02101_00006_nrcb2_amp0_tweakreg.fits"
+  ],
+  "k": 10,
+  "mode_config": {
+    "BG_MATCH_STAT_NCLIP": 5,
+    "BG_MATCH_STAT_LSIGMA": 4.0,
+    "BG_MATCH_STAT_USIGMA": 4.0,
+    "BG_MATCH_STAT_BINWIDTH": 0.1
+  },
+  "offsets_median": [
+    -1.734723475976807e-17,
+    0.31697307378053663,
+    0.1995368793606758,
+    0.20785965323448186,
+    0.44884477704763415,
+    0.04656369388103489
+  ],
+  "offsets_mode": [
+    -6.245004513516506e-17,
+    0.2818256575595646,
+    0.13124070295299045,
+    0.13278701510640348,
+    0.38442249275214174,
+    -0.008905256282640477
+  ],
+  "n_slices": 6,
+  "n_pairs": 10,
+  "diff_delta_mean": -0.03781514259661094,
+  "diff_delta_std": 0.03126870462741033,
+  "diff_delta_frac_over_1e-3": 1.0,
+  "rms_median": 0.0523621122355122,
+  "rms_mode": 0.03080994246256025,
+  "offset_delta_std": 0.0255651960825719,
+  "offset_delta_max": 0.07507263812807834
+}
