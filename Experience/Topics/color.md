@@ -1,6 +1,6 @@
 # Separating spectral components, luminance and color
 
-[Toolkit](../../Toolkit/README.md) · [Background](background.md) · [Restoration](restoration.md) · [Stars](stars.md)
+[Toolkit](../../Toolkit/README.md) · [Background](background.md) · [Restoration](restoration.md) · [Stars](stars.md) · [Dark areas and grain](shadows.md)
 
 **If a color boundary looks broken, view luminance alone.** If it also breaks in grayscale, inspect the original bands, footprints, seam corrections and repair weights. If the grayscale is continuous, hold it fixed and compare chromaticity. This separated two problems in N159 that looked similar in RGB.
 

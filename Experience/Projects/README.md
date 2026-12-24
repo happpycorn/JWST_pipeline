@@ -6,7 +6,7 @@ Paths in backticks below are on the external observation disk, relative to `ROOT
 
 | Target | Reopen here | Main lesson |
 |---|---|---|
-| IC 2163 + NGC 2207 | [MAST inventory and coverage](ic2163-ngc2207/README.md) | Both nuclei lie in the seven-band footprint. ACS and WFC3 add local coverage. |
+| IC 2163 + NGC 2207 | [Project record](ic2163-ngc2207/README.md), [wallpaper command](../../Toolkit/color.md#ic-2163-wallpaper) | In the shadows, show measured light with grain that matches the exposure. See [dark areas](../Topics/shadows.md). |
 | [N159 / Proposal 5114](#n159) | [Version 55 guide](../../N159.md) | Keep star removal, per-band restoration and display stars separate. |
 | [L483](#l483) | [Six-band model](../../scripts/run_l483_rgb_narrow.py) | Smooth emission can bias a row estimator even when its statistics look clean. |
 | [NGC 5134](#ngc-5134) | [Pseudo-RGB projection](../../scripts/run_ngc5134_rgb.py) | A high-background band can be useful as its own layer. |

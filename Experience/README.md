@@ -9,6 +9,7 @@ Look up the symptom first. Each topic links the evidence to the method currently
 | Is a dark area missing coverage, a stripe, a seam or real structure? | [Background decisions](Topics/background.md) | Original footprints, signed neighboring-band contrast, split exposures, local jumps and broad gradients |
 | Did subtraction leave wings or did rendering add a halo? | [Stellar trials](Topics/stars.md) | Compare the signed residual, repaired layer and star overlay separately |
 | Are the recovered details repeatable? | [Restoration trials](Topics/restoration.md) | Effective PSF, negative rings, boundary behavior and noise at a fixed stretch |
+| Do the shadows look crushed, smeared, grainy or artificial? | [Dark areas and grain](Topics/shadows.md) | Agreement between undenoised bands, grain by exposure depth and the outer fade |
 | Can the color change without losing structure? | [Spectral models and color](Topics/color.md) | Loadings, reference luminance, RGB/Y, edge color and whole-frame shadow continuity |
 
 ## Record the next experiment
