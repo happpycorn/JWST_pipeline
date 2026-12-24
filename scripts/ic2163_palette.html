@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IC 2163 + NGC 2207 · 七波段混色</title>
+<style>
+*{box-sizing:border-box}
+body{background:#090c12;color:#e2ebf5;margin:0 auto;padding:14px 20px;max-width:1750px;font:14px/1.48 system-ui,"Microsoft JhengHei",sans-serif;color-scheme:dark}
+header,.row,.title{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
+h1{font-size:20px;margin:0;font-weight:580;letter-spacing:.5px}small,.muted{color:#99acbe;font-size:13px}
+button,select{border:1px solid #334152;border-radius:6px;background:#121b26;color:inherit;font:inherit;padding:6px 10px;cursor:pointer}
+button:hover,select:hover,button[aria-pressed=true]{border-color:#8cd5dd;background:#162c34}
+button[aria-pressed=true]{color:#a5f6f0}
+canvas{display:block;margin:12px auto;width:100%;max-height:62vh;object-fit:contain;background:black}
+#banks{display:grid;grid-template-columns:repeat(8,1fr);gap:7px}#banks button{padding:8px 9px;font-size:13px}
+.stripe{height:5px;display:block;border-radius:2px;margin:6px 0 1px}
+.controls{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:16px;margin:14px 0}
+output{font-variant-numeric:tabular-nums;color:#a1dce4}
+input[type=range]{width:100%;accent-color:#90dbe0;display:block;margin:11px 0 0;cursor:pointer}
+select{width:100%;margin:6px 0;padding:4px 8px}
+.swatch{display:flex;gap:4px}input[type=color]{border:none;background:none;width:20%;cursor:pointer;padding:0;height:23px}
+footer{border-top:1px solid #273341;padding-top:10px}
+@media(max-width:1100px){#banks{grid-template-columns:repeat(4,1fr)}.controls{grid-template-columns:1fr 1fr}}
+@media(max-width:550px){body{padding:10px}#banks{grid-template-columns:1fr 1fr}}
+</style>
+<header><div class="title"><h1>IC 2163 + NGC 2207</h1><span class="muted">七波段混色　/　固定亮度</span></div>
+<div class="row"><button id="reset">重設</button><button id="config">儲存配方</button><button id="save">下載預覽 PNG</button></div></header>
+<canvas id="view" width="1680" height="740" aria-label="星系混色預覽"></canvas>
+<div id="banks"></div>
+<div class="controls">
+<div><label for="opt">HST　短波強 → 長波強</label><select id="opt"></select><div class="swatch" id="oc"></div></div>
+<div><label for="mir">MIRI　15 μm 相對弱 → 強</label><select id="mir"></select><div class="swatch" id="mc"></div></div>
+<div><label class="row" for="gain">MIRI 色彩權重<output id="mult"></output></label><input type="range" min="0" max="240" id="gain"><small id="effective"></small></div>
+<div><label class="row" for="sat">飽和度<output id="so"></output></label><input type="range" min="0" max="160" id="sat"><small>調到零即可檢查灰階</small></div>
+</div>
+<footer class="muted">按 A–H 切換整組色盤，也可以各自選擇 HST 和 MIRI 色盤，點色塊微調。預覽為 1680 × 740 假色合成。權重只影響色彩，零點取自各自的背景處理。</footer>
+<script>
+"use strict";
+const info=__SETTINGS__;
+const data=Uint8Array.from(atob("__PLANES__"),ch=>ch.charCodeAt(0));
+const el=id=>document.getElementById(id), canvas=el("view"), ctx=canvas.getContext("2d");
+const frame=ctx.createImageData(1680,740), dst=frame.data, letters="ABCDEFGH";
+const banks=el("banks"),opt=el("opt"),mir=el("mir"),gain=el("gain"),sat=el("sat");
+const grad=row=>"linear-gradient(90deg,#"+row.split(" ").join(",#")+")";
+const colors=id=>Array.from(el(id).children,x=>x.value.slice(1)).join(" ");
+if(info.hr){
+ document.title="IC 2163 + NGC 2207 · 赫羅圖配色";
+ document.querySelector(".title span").textContent="赫羅圖配色　/　七波段合成";
+ document.querySelector("label[for=opt]").textContent="色帶　藍 → 白 → 黃 → 紅";
+ document.querySelector("label[for=mir]").textContent="HST 與 MIRI 在色帶上的範圍";
+ document.querySelector("footer").textContent="按 A–H 切換整組設定。可分開選擇色帶和映射範圍，點選七個色塊調色。1680 × 740 假色預覽，顏色不代表實測溫度。";
+}
+function lookup(id){
+ const colorsRGB=colors(id).split(" ").map(hex=>{
+  const [r,g,b]=hex.match(/../g).map(v=>parseInt(v,16)), y=.2126*r+.7152*g+.0722*b;
+  return y?[r/y-1,g/y-1,b/y-1]:[0,0,0];
+ });
+ const lut=new Float32Array(768);
+ for(let i=0;i<256;i++){
+  const n=colorsRGB.length-1,k=i*n/255,j=Math.min(Math.floor(k),n-1),t=k-j;
+  for(let c=0;c<3;c++)lut[3*i+c]=(1-t)*colorsRGB[j][c]+t*colorsRGB[j+1][c];
+ }
+ return lut;
+}
+function render(){
+ const a=lookup("oc"),b=info.hr?null:lookup("mc"),g=gain.value/100,s=sat.value/100,p=info.settings.exponent;
+ el("mult").value="× "+g.toFixed(2);
+ el("effective").textContent="實際增益 "+(g*info.gain).toFixed(4);
+ el("so").value=Math.round(s*100)+"%";
+ const w=new Float32Array(256);
+ const oh=new Float32Array(256),im=new Float32Array(256);
+ if(info.hr){
+  const [a0,a1,b0,b1]=info.ramps[mir.selectedIndex][2];
+  for(let i=0;i<256;i++){
+   oh[i]=255*(a0+(a1-a0)*(i/255)**1.48);
+   im[i]=255*b0+(b1-b0)*i;
+  }
+ }
+ for(let i=0;i<256;i++){
+  const h=(255-i)**p,m=(i*g)**p;
+  w[i]=m/Math.max(h+m,1e-9);
+ }
+ for(let i=0,j=0;i<data.length;i+=5,j+=4){
+  const x=3*data[i],y=3*data[i+1],f=w[data[i+2]],z=data[i+3]*s/255,l=data[i+4];
+  let r,u,v;
+  if(info.hr){
+   const stop=3*Math.round((1-f)*oh[data[i]]+f*im[data[i+1]]);
+   r=a[stop]*z;u=a[stop+1]*z;v=a[stop+2]*z;
+  }else{
+   r=((1-f)*a[x]+f*b[y])*z;u=((1-f)*a[x+1]+f*b[y+1])*z;v=((1-f)*a[x+2]+f*b[y+2])*z;
+  }
+  const k=Math.min(l,(255-l)/Math.max(1e-7,r,u,v),l/Math.max(1e-7,-r,-u,-v));
+  dst[j]=l+k*r;dst[j+1]=l+k*u;dst[j+2]=l+k*v;dst[j+3]=255;
+ }
+ ctx.putImageData(frame,0,0);
+ for(let i=0;i<8;i++)banks.children[i].setAttribute("aria-pressed",opt.selectedIndex===i&&mir.selectedIndex===i);
+}
+let next=0;
+function update(){cancelAnimationFrame(next);next=requestAnimationFrame(render)}
+function choose(sel,i){
+ sel.selectedIndex=i;
+ const id=sel===opt?"oc":"mc",box=el(id);
+ box.replaceChildren();
+ if(info.hr&&sel===mir){
+  const [a,b,c,d]=info.ramps[i][2].map(x=>Math.round(x*100)+"%");
+  box.textContent="HST "+a+" → "+b+"　MIRI "+c+" → "+d;
+  box.classList.add("muted");return;
+ }
+ info.ramps[i][sel===opt?1:2].split(" ").forEach((color,k)=>{
+  const c=document.createElement("input"); c.type="color"; c.value="#"+color;
+  c.setAttribute("aria-label",(sel===opt?"HST":"MIRI")+" 色階 "+(k+1));
+  c.oninput=()=>{sel.selectedIndex=8;update()};box.appendChild(c);
+ });
+}
+function preset(i){choose(opt,i);choose(mir,i);update()}
+for(const [i,[name,o,m]] of info.ramps.entries()){
+ const text=letters[i]+"　"+name;
+ const btn=document.createElement("button");btn.textContent=text;btn.onclick=()=>preset(i);
+ for(const row of (info.hr?[o]:[o,m])){
+  const bar=document.createElement("span");bar.className="stripe";bar.style.background=grad(row);btn.appendChild(bar);
+ }
+ banks.appendChild(btn);
+ for(const sel of [opt,mir])sel.add(new Option(text,i));
+}
+for(const sel of [opt,mir]){
+ const custom=new Option("自訂色盤",8);custom.disabled=true;sel.add(custom);
+ sel.onchange=()=>{choose(sel,sel.selectedIndex);update()};
+}
+function download(url,file){
+ const a=document.createElement("a");a.href=url;a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
+}
+el("save").onclick=()=>{render();canvas.toBlob(b=>download(URL.createObjectURL(b),"IC2163_preview.png"))};
+el("config").onclick=()=>{
+ const cfg={opt:colors("oc"),mir:info.hr?info.ramps[mir.selectedIndex][2]:colors("mc"),gain:gain.value/100,saturation:sat.value/100,exponent:info.settings.exponent};
+ download(URL.createObjectURL(new Blob([JSON.stringify(cfg,null,2)],{type:"application/json"})),"IC2163_mix.json")
+};
+gain.oninput=sat.oninput=update;
+el("reset").onclick=()=>{gain.value=info.settings.gain*100;sat.value=info.settings.saturation*100;preset(letters.indexOf(info.default))};
+document.addEventListener("keydown",e=>{if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&/^[a-h]$/i.test(e.key))preset(letters.indexOf(e.key.toUpperCase()))});
+el("reset").click();
+</script></html>
