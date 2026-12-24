@@ -225,9 +225,10 @@ def _split_rate_into_amps(rate_path: Path) -> list[Path]:
     with datamodels.open(str(rate_path)) as model:
         instrument = model.meta.instrument.name.upper()
         
-        # 如果不是 NIRCam，不切塊，直接除噪後回傳原檔案列表
+        # 未切塊的影像也必須遵守開關，避免在整個 MIRI 星系場逐列扣掉天體。
         if instrument != 'NIRCAM':
-            _destripe_single_amp_1f(rate_path)
+            if DESTRIPE_STAGE1_ENABLED:
+                _destripe_single_amp_1f(rate_path)
             return [rate_path]
             
         width = model.data.shape[1]

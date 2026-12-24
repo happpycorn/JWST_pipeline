@@ -1,5 +1,6 @@
 """
 Stage 3.5：self-blur 去條紋。
+以下逐列方法用於 NIRCam。MIRI 預設跳過，選用 columns 時改用 core.miri_selfblur。
 
 ── 為什麼是這個做法 ─────────────────────────────────────────────
 
@@ -39,6 +40,7 @@ from astropy.stats import SigmaClip
 from scipy.ndimage import gaussian_filter
 
 from core.mosaic import _custom_median_coadd
+from core.miri_selfblur import MIRI_SIGMA, miri_offsets
 
 try:
     from config import ROOT_DIR, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX
@@ -107,12 +109,43 @@ def _process_detector(amp_paths: dict, sigma, min_pix):
     return True
 
 
+def _process_miri(path):
+    """Refine one MIR_IMAGE detector without borrowing the NIRCam row model."""
+    with fits.open(path, mode="update") as h:
+        if h[0].header.get("EXP_TYPE") != "MIR_IMAGE":
+            raise ValueError(f"Expected a MIR_IMAGE exposure: {path}")
+        sci = h["SCI"]
+        if sci.header.get("SBLUR"):
+            if sci.header.get("SBAXIS") != "COLUMN":
+                raise ValueError("Previous row processing detected. Use fresh registered exposures.")
+            return False
+        if h[0].header.get("DESTRIPE"):
+            raise ValueError("Stage 1 row subtraction detected. Reprocess from UNCAL first.")
+        bad = (h["DQ"].data != 0) | ~np.isfinite(sci.data)
+        offset, score = miri_offsets(sci.data, bad)
+        np.subtract(sci.data, offset[None, :], where=~bad, out=sci.data)
+        sci.header["SBLUR"] = (True, "MIRI column assessment complete")
+        sci.header["SBAXIS"] = "COLUMN"
+        sci.header["SBSIGMA"] = MIRI_SIGMA
+        sci.header["SBCORR"] = (score, "Split detector correlation")
+        sci.header["SBAPPLY"] = (bool(np.any(offset)), "Nonzero column correction")
+    return True
+
+
 def run_selfblur_refine(target: str, task: dict):
     """
     Stage 3.5 總管：對 Stage 3 產出的 tweakreg 切片套 self-blur 去條紋、重疊。
     直接覆寫 04_stage3 的切片與疊合成品。
     """
     filt = task.get("filter", "Unknown")
+    miri = str(task.get("instrument", "")).upper().split("/")[0] == "MIRI"
+    if miri:
+        mode = task.get("miri_selfblur", "off")
+        if mode == "off":
+            print("    MIRI self-blur 未啟用，保留 Stage 3 原始疊圖。")
+            return False
+        if mode != "columns":
+            raise ValueError(f"Unknown MIRI self-blur mode: {mode}")
     s3_dir = Path(ROOT_DIR) / target / filt / "04_stage3"
     coadd_path = str(s3_dir / f"{target}_{filt}_final_i2d.fits")
 
@@ -131,13 +164,18 @@ def run_selfblur_refine(target: str, task: dict):
         else:
             groups[name][0] = p
 
-    print(f"    🧹 Stage 3.5 self-blur 去條紋 (σ={SELFBLUR_SIGMA})："
+    sigma = MIRI_SIGMA if miri else SELFBLUR_SIGMA
+    print(f"    🧹 Stage 3.5 self-blur 去條紋 (σ={sigma})："
           f"{len(groups)} 個 detector 群組...")
     n_processed = 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        for key, amp_paths in groups.items():
-            if _process_detector(amp_paths, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX):
+        for amp_paths in groups.values():
+            if miri and set(amp_paths) != {0}:
+                raise ValueError("MIRI requires one unsplit detector per exposure")
+            changed = (_process_miri(amp_paths[0]) if miri else
+                       _process_detector(amp_paths, sigma, SELFBLUR_MIN_ROW_PIX))
+            if changed:
                 n_processed += 1
 
         if n_processed == 0:
@@ -146,6 +184,8 @@ def run_selfblur_refine(target: str, task: dict):
                 with fits.open(coadd_path) as h:
                     ext = 'SCI' if 'SCI' in h else 0
                     coadd_complete = bool(h[ext].header.get("SBLUR", False))
+                    if miri:
+                        coadd_complete &= h[ext].header.get("SBAXIS") == "COLUMN"
             if coadd_complete:
                 print("    ⏭️ 全部切片與 coadd 都已有 SBLUR 完成標記，不重複校正。")
                 return False
@@ -156,8 +196,10 @@ def run_selfblur_refine(target: str, task: dict):
         _custom_median_coadd(slices, coadd_path, s3_dir, {})
         with fits.open(coadd_path, mode="update") as h:
             ext = 'SCI' if 'SCI' in h else 0
-            h[ext].header["SBLUR"] = (True, "self-blur row correction complete")
-            h[ext].header["SBSIGMA"] = (float(SELFBLUR_SIGMA),
+            h[ext].header["SBLUR"] = (True, "self-blur correction complete")
+            if miri:
+                h[ext].header["SBAXIS"] = "COLUMN"
+            h[ext].header["SBSIGMA"] = (float(sigma),
                                          "self-blur Gaussian sigma (pixel)")
             h.flush()
     print(f"    ✅ self-blur 完成，成品已更新: {Path(coadd_path).name}")
