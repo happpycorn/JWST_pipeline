@@ -175,6 +175,41 @@ class PipelineGuardTests(unittest.TestCase):
         self.assertEqual(names(edited), ["wide_tweakreg.fits"])
         self.assertEqual(names(coadd.call_args.args[0]), ["wide_tweakreg.fits"])
 
+    def test_every_stacking_step_uses_the_same_exclusions(self):
+        folder = self.root / "T" / "F200W" / "04_stage3"
+        cal = self.root / "T" / "F200W" / "03_stage2"
+        for name, target, dec in (("good", "N159", 1.0), ("south", "LHA-120-N-159S", 1.0),
+                                  ("outside", "N159", 5.0), ("bad_nrcb1", "N159", 1.0)):
+            primary = fits.PrimaryHDU()
+            primary.header["FILTER"] = "F200W"
+            primary.header["PUPIL"] = "CLEAR"
+            primary.header["TARGPROP"] = target
+            sci = fits.ImageHDU(name="SCI")
+            sci.header["DEC_REF"] = dec
+            for place, suffix in ((folder, "tweakreg"), (cal, "cal")):
+                place.mkdir(parents=True, exist_ok=True)
+                fits.HDUList([primary, sci]).writeto(place / f"{name}_{suffix}.fits")
+        before = names(folder.iterdir())
+        with (
+            patch.object(mosaic, "ROOT_DIR", self.root),
+            patch.object(mosaic, "TARGET_NAME_EXCLUDE_SUBSTRINGS", ["159S"]),
+            patch.object(mosaic, "CROP_DEC_RANGE", (0.0, 2.0)),
+            patch.object(mosaic, "EXCLUDE_FILE_PATTERNS", [("bad", "nrcb1")]),
+            patch.object(mosaic, "_custom_median_coadd") as stage3,
+            patch.object(destripe_selfblur, "ROOT_DIR", self.root),
+            patch.object(destripe_selfblur, "_process_detector", return_value=True) as process,
+            patch.object(destripe_selfblur, "_custom_median_coadd") as restack,
+            redirect_stdout(self.log),
+        ):
+            mosaic.run_stage_3("T", {"filter": "F200W"})
+            restack.side_effect = lambda files, out, *_: fits.PrimaryHDU().writeto(out)
+            destripe_selfblur.run_selfblur_refine("T", {"filter": "F200W"})
+        edited = [p for call in process.call_args_list for p in call.args[0].values()]
+        self.assertEqual(names(stage3.call_args.args[0]), ["good_tweakreg.fits"])
+        self.assertEqual(names(restack.call_args.args[0]), ["good_tweakreg.fits"])
+        self.assertEqual(names(edited), ["good_tweakreg.fits"])
+        self.assertEqual([n for n in names(folder.iterdir()) if "tweakreg" in n], before)
+
 
 if __name__ == "__main__":
     unittest.main()

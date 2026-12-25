@@ -39,9 +39,8 @@ from astropy.io import fits
 from astropy.stats import SigmaClip
 from scipy.ndimage import gaussian_filter
 
-from core.mosaic import _custom_median_coadd
+from core.mosaic import _custom_median_coadd, select_stack_inputs
 from core.miri_selfblur import MIRI_SIGMA, miri_offsets
-from core.optics import select_band_files
 
 try:
     from config import ROOT_DIR, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX
@@ -154,10 +153,10 @@ def run_selfblur_refine(target: str, task: dict):
     if not slices:
         print(f"    ⏭️ {s3_dir} 找不到 _tweakreg.fits，跳過 self-blur。")
         return
-    # 這一步會重新疊合目錄裡的切片，所以跟 Stage 3 一樣要先確認濾鏡。
-    slices = select_band_files(slices, filt)
+    # 這一步會改寫並重新疊合目錄裡的切片，輸入必須跟 Stage 3 用同一套規則挑選。
+    slices = select_stack_inputs(slices, filt)
     if not slices:
-        print(f"    ⏭️ 沒有屬於 {filt} 的切片，跳過 self-blur。")
+        print(f"    ⏭️ 沒有該疊進 {filt} 的切片，跳過 self-blur。")
         return
 
     # 依 detector 分組 (NIRCam 每組 4 amp; 非 NIRCam 無 _ampN → 各自成組)

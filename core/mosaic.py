@@ -581,6 +581,17 @@ def _filter_crop_and_excluded(file_list: list) -> list:
     return kept
 
 
+def select_stack_inputs(file_list: list, filt: str) -> list:
+    """
+    挑出真正該疊進 filt 成品的檔案：濾鏡相符、不在目標排除清單、在裁切範圍內、
+    不是已知壞檔。所有會疊合切片的步驟 (Stage 3 與 Stage 3.5 self-blur) 都要用
+    這一個入口，否則前一步排除的檔案會在下一步重新疊合時又被放回來。
+    """
+    kept = select_band_files(file_list, filt)
+    kept = _filter_excluded_targets(kept)
+    return _filter_crop_and_excluded(kept)
+
+
 def run_stage_3(target: str, task: dict):
     """
     Stage 3 總管：建立關聯表 -> WCS 對齊 -> 投影疊合
@@ -603,10 +614,7 @@ def run_stage_3(target: str, task: dict):
     # 1. 抓取 S2 的檔案並建立關聯表 (Association)，先套用 target 排除清單
     # (例如只留 N159 主體、排除 N159S)，不想要的 tile 從一開始就不會進 TweakReg。
     all_cal_files = glob.glob(str(s2_dir / "*_cal.fits"))
-    # 波段檢查排最前面：FILTER 相同但 PUPIL 是窄帶的曝光不屬於這個波段。
-    cal_files = select_band_files(all_cal_files, filt)
-    cal_files = _filter_excluded_targets(cal_files)
-    cal_files = _filter_crop_and_excluded(cal_files)
+    cal_files = select_stack_inputs(all_cal_files, filt)
     if not cal_files:
         print(f"    ⚠️ 在 {s2_dir} 找不到 _cal.fits 檔案 (或都被排除清單濾掉了)。")
         return
@@ -654,9 +662,7 @@ def run_stage_3(target: str, task: dict):
     # 3. 執行疊合，一樣套用 target 排除清單 (涵蓋「TweakReg 之前沒濾掉、但這次
     # 沿用了舊 tweakreg 結果」的情況，例如 F115W 這種舊結果混雜兩個 tile 的檔案)
     tweakreg_files = glob.glob(str(s3_dir / "*_tweakreg.fits"))
-    tweakreg_files = select_band_files(tweakreg_files, filt)
-    tweakreg_files = _filter_excluded_targets(tweakreg_files)
-    tweakreg_files = _filter_crop_and_excluded(tweakreg_files)
+    tweakreg_files = select_stack_inputs(tweakreg_files, filt)
     with _timed("Coadd", stage_timings):
         _custom_median_coadd(tweakreg_files, final_output_path, s3_dir)
 
