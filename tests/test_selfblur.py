@@ -17,7 +17,9 @@ class SelfBlurIdempotenceTests(unittest.TestCase):
         if complete:
             header["SBLUR"] = True
         data = np.arange(64, dtype=np.float32).reshape(8, 8)
-        fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data, header)]).writeto(path)
+        primary = fits.PrimaryHDU()
+        primary.header["FILTER"] = "F100"
+        fits.HDUList([primary, fits.ImageHDU(data, header)]).writeto(path)
 
     def test_completed_group_is_not_processed_twice(self):
         with tempfile.TemporaryDirectory() as tmp:

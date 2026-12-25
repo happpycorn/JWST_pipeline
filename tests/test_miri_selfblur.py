@@ -54,6 +54,7 @@ class TestMiriColumns(unittest.TestCase):
             dq[10, 100] = 2
             ph = fits.PrimaryHDU()
             ph.header["EXP_TYPE"] = "MIR_IMAGE"
+            ph.header["FILTER"] = "F770W"
             fits.HDUList(
                 [ph, fits.ImageHDU(data, name="SCI"), fits.ImageHDU(dq, name="DQ")]
             ).writeto(p)

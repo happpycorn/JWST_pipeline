@@ -22,8 +22,8 @@ For a sky search, pass `--target "LHA 120-N 159" --radius 3` with or without the
 ## 2. Review before processing
 
 - **Scout enables every row.** Set unwanted rows to `"enabled": false`. Keep a single active task per filter. To intentionally combine proposals for the same field, filter and instrument, the [downloader](../core/downloader.py) accepts a list of proposal IDs in one task.
-- Check `target` against the intended output directory. The downloader scans existing `01_raw/*_uncal.fits` after download. Reusing a directory with a different selection can mix old files into the run.
-- Verify `instrument` and the full filter name, including paired optics such as `F444W;F470N`. Quote that name in shell commands. Scout counts represent grouped MAST records. Use actual exposure identifiers and FITS times for exposure accounting.
+- Check `target` against the intended output directory. The downloader scans existing `01_raw/*_uncal.fits` after download. Reusing a directory with a different selection can mix old files of the same band into the run.
+- Verify `instrument` and the full filter name, including paired optics such as `F444W;F470N`. Quote that name in shell commands. A plain `F444W` task takes `PUPIL=CLEAR` exposures only: MAST also returns `F444W;F470N` for that query, and the [band check](../core/optics.py) drops it before download. The same check reads `FILTER` and `PUPIL` in every header before calibration and stacking. Skipped files are listed in the log and stay on disk. Scout counts represent grouped MAST records. Use actual exposure identifiers and FITS times for exposure accounting.
 - Inspect [config.py](../config.py) for `ROOT_DIR`, `REFERENCE_DIR`, CRDS settings, scratch space and `PIPELINE_MAX_WORKERS`. Check `TARGET_NAME_EXCLUDE_SUBSTRINGS` (including the N159-specific `159S`), `CROP_DEC_RANGE` and `EXCLUDE_FILE_PATTERNS`. The downloader excludes target names **before** download and applies declination and filename cuts **after** download.
 
 ## 3. Run the reviewed selection

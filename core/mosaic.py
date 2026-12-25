@@ -26,6 +26,7 @@ from reproject.array_utils import sample_array_edges
 import logging
 
 from core.graph_bg_matcher import equalize_backgrounds
+from core.optics import select_band_files
 
 try:
     from config import ROOT_DIR, TWEAKREG_ABS_REFCAT, TWEAKREG_SNR_THRESHOLD, TWEAKREG_MINOBJ, TWEAKREG_SEARCHRAD, TWEAKREG_TOLERANCE, STPIPE_LOG_LEVEL, CHUNK_SIZE_LIMIT_MB, PIPELINE_MAX_WORKERS, TARGET_NAME_EXCLUDE_SUBSTRINGS, COADD_TMP_DIR, COADD_REPROJECT_WORKERS, CROP_DEC_RANGE, EXCLUDE_FILE_PATTERNS
@@ -602,7 +603,9 @@ def run_stage_3(target: str, task: dict):
     # 1. 抓取 S2 的檔案並建立關聯表 (Association)，先套用 target 排除清單
     # (例如只留 N159 主體、排除 N159S)，不想要的 tile 從一開始就不會進 TweakReg。
     all_cal_files = glob.glob(str(s2_dir / "*_cal.fits"))
-    cal_files = _filter_excluded_targets(all_cal_files)
+    # 波段檢查排最前面：FILTER 相同但 PUPIL 是窄帶的曝光不屬於這個波段。
+    cal_files = select_band_files(all_cal_files, filt)
+    cal_files = _filter_excluded_targets(cal_files)
     cal_files = _filter_crop_and_excluded(cal_files)
     if not cal_files:
         print(f"    ⚠️ 在 {s2_dir} 找不到 _cal.fits 檔案 (或都被排除清單濾掉了)。")
@@ -651,6 +654,7 @@ def run_stage_3(target: str, task: dict):
     # 3. 執行疊合，一樣套用 target 排除清單 (涵蓋「TweakReg 之前沒濾掉、但這次
     # 沿用了舊 tweakreg 結果」的情況，例如 F115W 這種舊結果混雜兩個 tile 的檔案)
     tweakreg_files = glob.glob(str(s3_dir / "*_tweakreg.fits"))
+    tweakreg_files = select_band_files(tweakreg_files, filt)
     tweakreg_files = _filter_excluded_targets(tweakreg_files)
     tweakreg_files = _filter_crop_and_excluded(tweakreg_files)
     with _timed("Coadd", stage_timings):

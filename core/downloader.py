@@ -7,6 +7,8 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 import astropy.units as u
 
+from core.optics import band_matches, select_band_files
+
 try:
     from config import (
         ROOT_DIR, DOWNLOAD_RETRIES, DEFAULT_SEARCH_RADIUS_ARCMIN,
@@ -146,6 +148,17 @@ def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
         print(f"  ⚠️ 套用排除清單後找不到對應的觀測資料。")
         return []
 
+    # MAST 的 filters 條件只要其中一片濾鏡相符就回傳：查 F444W 會連 F444W;F470N
+    # 一起拿到。這裡比對整組濾鏡，只留真正屬於這個波段的觀測。
+    same_band = [band_matches(filt, f) for f in obs_table["filters"]]
+    if not all(same_band):
+        others = sorted({str(f) for f, ok in zip(obs_table["filters"], same_band) if not ok})
+        print(f"  🚫 波段檢查 [{filt}]：排除 {same_band.count(False)} 筆濾鏡組合不同的觀測 {others}。")
+        obs_table = obs_table[same_band]
+    if len(obs_table) == 0:
+        print(f"  ⚠️ 沒有濾鏡組合剛好是 {filt} 的觀測資料。")
+        return []
+
     products = Observations.get_product_list(obs_table) # type: ignore
     uncal_products = Observations.filter_products(
         products, 
@@ -177,6 +190,8 @@ def download_uncal_data(target: str, task: dict, search: dict = None) -> list:
     downloaded_files = glob.glob(os.path.join(raw_dir, "*_uncal.fits"))
     print(f"  ✅ 成功確認本地端有 {len(downloaded_files)} 筆原始資料。")
 
+    # 01_raw 可能留有以前下載的其他濾鏡檔案，用檔頭再確認一次。
+    downloaded_files = select_band_files(downloaded_files, filt, indent="  ")
     downloaded_files = _filter_crop_and_excluded(downloaded_files)
     print()
 
