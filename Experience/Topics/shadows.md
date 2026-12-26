@@ -23,7 +23,7 @@ Two bands from one instrument can share flat-field or background errors. Agreeme
 
 ## What worked
 
-The functions are in [ic2163_full.py](../../scripts/ic2163_full.py). Their constants fit this target.
+The functions are in [luminance.py](../../Toolkit/luminance.py), except `calm`, which is in [color.py](../../Toolkit/color.py). The settings in [ic2163.py](../../targets/ic2163.py) fit this target.
 
 1. **Use measured light in the dark.** `faint` replaces the component model with signed band sums at low signal. Bright areas and compact sources keep the model.
 2. **Lift the floor slightly and remove the toe.** A small constant floor avoids dead black without inventing contrast.

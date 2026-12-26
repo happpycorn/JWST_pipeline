@@ -13,7 +13,7 @@
 
 ### Where the removal code lives
 
-The archived [three-band experiment](../../scripts/n159_stars.py) reads existing Siril and StarNet pairs on a fixed canvas. For the later nine-band approach, inspect these files under the **external** `Proposal 5114/` tree.
+The steps used on L483 are in [starfit.py](../../Toolkit/starfit.py), [starfind.py](../../Toolkit/starfind.py) and [native.py](../../Toolkit/native.py). [starlayer.py](../../Toolkit/starlayer.py) is for a few foreground stars over a galaxy. The archived three-band experiment (`scripts/n159_stars.py` at tag `before-unify`) reads existing Siril and StarNet pairs on a fixed canvas. For the later nine-band approach, inspect these files under the **external** `Proposal 5114/` tree.
 
 | Location | What to recover |
 | --- | --- |

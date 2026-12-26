@@ -2,10 +2,13 @@
 
 [Project home](../README.md) · [Experience](../Experience/README.md) · [Pipeline overview](../PIPELINE.md)
 
+[What each module does](functions.md)
+
 Start with the product you have. Run `jwst_env/bin/python -m Toolkit --help` to list the standalone FITS commands. The guides also cover the pipeline and target-specific recipes.
 
 | I have | I want | Open |
 |---|---|---|
+| A finished target | Its picture again, or one step of it | `python -m targets` · [Projects](../Experience/Projects/README.md) |
 | Object name or proposal ID | A reviewed MAST selection and calibrated exposures | [Search, download and calibrate](ingest.md) |
 | Calibrated slices | One registered mosaic per filter | [Stacking](stacking.md) |
 | Stripes, rectangular seams or suspicious dark regions | Evidence for which correction to try | [Background checks](stacking.md#background-checks) · [Past experiments](../Experience/Topics/background.md) |

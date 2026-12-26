@@ -8,14 +8,16 @@ Paths in backticks below are on the external observation disk, relative to `ROOT
 |---|---|---|
 | IC 2163 + NGC 2207 | [Project record](ic2163-ngc2207/README.md), [wallpaper command](../../Toolkit/color.md#ic-2163-wallpaper) | In the shadows, show measured light with grain that matches the exposure. See [dark areas](../Topics/shadows.md). |
 | [N159 / Proposal 5114](#n159) | [Version 55 guide](n159/README.md) | Keep star removal, per-band restoration and display stars separate. |
-| [L483](#l483) | [Version 11 in the N159 order](l483/README.md), [six-band model](../../scripts/run_l483_rgb_narrow.py) | Check PUPIL as well as FILTER: the old F444W mosaic contains F470N exposures. |
-| [NGC 5134](#ngc-5134) | [Pseudo-RGB projection](../../scripts/run_ngc5134_rgb.py) | A high-background band can be useful as its own layer. |
+| [L483](#l483) | [Version 11 in the N159 order](l483/README.md), [recipe](../../targets/l483.py) | Check PUPIL as well as FILTER: the old F444W mosaic contains F470N exposures. |
+| [NGC 5134](#ngc-5134) | [Pseudo-RGB projection](../../targets/ngc5134.py) | A high-background band can be useful as its own layer. |
 | [Terzan 5 and NGC 6528](#crowded-fields) | [Crowded-field history](../Topics/background.md#crowded-fields-and-galaxies) | Inspect how many usable boxes and overlap constraints support a fit. |
 | [SN 2025wny](#sn-2025wny) | Local LRGB inputs and diagrams | Check the reorganized data tree before trying to replay a run. |
 
+Every target with a recipe is listed by `python -m targets`. What is still unsolved is in [open items](../open-items.md).
+
 ## N159
 
-The adopted image uses **53D nebula + 54F stars**. Version 56 contains publication derivatives. For the final TIFF use [the three-input replay](n159/README.md) and [hash list](n159/inputs.sha256). For a new restoration or palette, work back to the archived inputs below.
+The adopted image uses **53D nebula + 54F stars**. Version 56 contains publication derivatives. For the final TIFF use [the replay](n159/README.md) and [hash list](n159/inputs.sha256). For a new restoration or palette, work back to the archived inputs below.
 
 | Change | External starting point under `Proposal 5114/` | Record |
 |---|---|---|
@@ -36,17 +38,17 @@ Inspect [the row subtraction trials](../Topics/background.md#destriping-trials-o
 A [small saved comparison](l483-f187n-overlap.json) uses the six central slices of 96 in `L483/F187N/04_stage3/`. Ten common overlaps yielded graph residual RMS 0.05236 for the clipped median and 0.03081 for the mode. This checks the comparison tool on real pixels. It does not establish full-field flatness. To repeat on the same inventory, set `D` to the L483 directory.
 
 ```bash
-jwst_env/bin/python tools/compare_bg_stat.py "${D:?}/F187N/04_stage3" \
-  --limit 6 --k 10 --output l483-overlap-new.json
+jwst_env/bin/python -m core compare-background "${D:?}/F187N/04_stage3" \
+  --limit 6 -k 10 -o l483-overlap-new.json
 ```
 
 ## NGC 5134
 
-The local `NGC 5134/_rerun_manifest_20260917T162647Z.json` records six completed bands and a historical setting of three deconvolution iterations. Inspect `06_NMF_RGB/model_report.json` and `model_basis.npz` together. F150W, F300M and F770W anchor the display colors. F200W and F335M constrain them. F2100W stays separate. Compare `06_NMF_RGB_with_stars/` and `_rerun_miri_comparison_20260918.png`. Use the [dedicated launcher](../../scripts/run_ngc5134_rgb.py) for this set.
+The local `NGC 5134/_rerun_manifest_20260917T162647Z.json` records six completed bands and a historical setting of three deconvolution iterations. Inspect `06_NMF_RGB/model_report.json` and `model_basis.npz` together. F150W, F300M and F770W anchor the display colors. F200W and F335M constrain them. F2100W stays separate. Compare `06_NMF_RGB_with_stars/` and `_rerun_miri_comparison_20260918.png`. Run `python -m targets ngc5134 all` for this set. It cuts its own crops from `Work/R_*`, because `Work/cropped_R_*` were stretched in Siril after the layers were made.
 
 ## Crowded fields
 
-Terzan 5's earlier storage and exclusions are historical. See [config.py](../../config.py) for the old declination range and detector cuts. The data root retains `terzan5_*.log` files. Do not assume that the old observation tree is available. For NGC 6528 and Terzan 5, the [experiment record](../Topics/background.md#crowded-fields-and-galaxies) links the relevant code history and measurements.
+Terzan 5's earlier storage and exclusions are historical. See [selection.py](../../core/selection.py) for the old declination range and detector cuts. The data root retains `terzan5_*.log` files. Do not assume that the old observation tree is available. For NGC 6528 and Terzan 5, the [experiment record](../Topics/background.md#crowded-fields-and-galaxies) links the relevant code history and measurements.
 
 ## SN 2025wny
 

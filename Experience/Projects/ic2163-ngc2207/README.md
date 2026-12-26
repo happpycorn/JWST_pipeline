@@ -2,7 +2,7 @@
 
 **2026-12-22 · 下載與初檢**　兩個星系核都在 HST 6483 四個波段和 JWST 6553 三個波段的共同視野內。HST 85 個檔案、JWST 147 個檔案已下載並通過下載器檢查。已建立 HST 官方產品的顯示對照，輸入檔保持原樣。
 
-[逐張曝光與視野](exposures.csv) · [可選產品及檔案大小](products.csv) · [MAST Portal](https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html) · [專案索引](../README.md)
+[逐張曝光與視野](exposures.csv) · [可選產品及檔案大小](products.csv) · [MAST Portal](https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html) · [專案索引](../README.md) · [HST V1 到 V12 的紀錄](hst/README.md)
 
 ![MAST 主視野與四個局部計畫](coverage.png)
 
@@ -95,7 +95,7 @@ AND obs_collection IN ('HST','JWST','HLA','HLSP','HST_MISSED')
 
 ## 官方 MIRI I2D 與 HST 七波段分解試驗 1
 
-輸出在目標根目錄 `06_unmix_v1/`。[重跑指令](../../../Toolkit/separation.md#replay-the-ic-2163--ngc-2207-trial)。另一路 `01_miri_local_v1/` 使用本機 pipeline 從各 48 張 UNCAL 開始，尚未納入本試驗。首張本機 CAL 為 jwst 1.20.2、jwst_1464.pmap，官方 I2D 為 3.0.0、jwst_1584.pmap。
+輸出在目標根目錄 `06_unmix_v1/`。試驗程式在標籤 `before-unify` 的 `scripts/ic2163_grid.py`、`ic2163_unmix.py`。另一路 `01_miri_local_v1/` 使用本機 pipeline 從各 48 張 UNCAL 開始，尚未納入本試驗。首張本機 CAL 為 jwst 1.20.2、jwst_1464.pmap，官方 I2D 為 3.0.0、jwst_1584.pmap。
 
 ### 輸入與共同網格
 
@@ -133,7 +133,7 @@ PCA 前三軸合計約 94.6% 變異。聯合盲解 5 在五種初值對齊後，
 - `rgb_display.fits` 是已拉伸 RGB，5040 × 2220，0.05″/px，色度仍為約 0.645″ 的五層配色。亮度使用原始解析度 F555W、F814W、F770W、F1500W，顯示權重依序 1.45、1.25、0.148、0.092，依局部亮度比例對回五層，暗部減少細節權重。實際解析度因波段貢獻而異。直接加回高頻差值的早期測試會產生亮星暗圈，已捨棄。亮星附近仍有原始星像拖長及色暈。
 - RGB 的 FOOTPRINT 和 REPAIRED 是分析格遮罩各軸重複三次，無法標出卷積、重投影與色度平滑影響的全部鄰近像素。原圖和這份試色都保留，測光請使用原始科學資料。
 
-重跑可參考 Toolkit/separation.md 中的 Repair display holes and restore native luminance。
+程式在標籤 `before-unify` 的 `scripts/ic2163_repair.py`、`ic2163_detail.py`。
 
 ## 本機 MIRI V2 · 旋臂旁的黑凹洞
 
@@ -147,7 +147,7 @@ PCA 前三軸合計約 94.6% 變異。聯合盲解 5 在五種初值對齊後，
 
 ### 同天區驗證
 
-見 `02_miri_local_v2/QA/comparison.png`、`measurements.json` 和 [重跑指令](../../../Toolkit/stacking.md#check-a-dark-region-in-a-miri-mosaic)。A、B 為 V1 F770W 畫布零起算 (2070,2390)、(1464,2103)，半徑 22 像素，經 WCS 投影後每區各 1513 個共同有效樣本。先取本機減官方 I2D 的區內差值中位數，再扣掉三處附近參考區的同類統計中位數。以下為有號相對殘差，單位 MJy/sr。
+見 `02_miri_local_v2/QA/comparison.png`、`measurements.json` 和 [說明](../../../Toolkit/stacking.md#check-a-dark-region-in-a-miri-mosaic)。A、B 為 V1 F770W 畫布零起算 (2070,2390)、(1464,2103)，半徑 22 像素，經 WCS 投影後每區各 1513 個共同有效樣本。先取本機減官方 I2D 的區內差值中位數，再扣掉三處附近參考區的同類統計中位數。以下為有號相對殘差，單位 MJy/sr。
 
 | 波段 | A 舊版 | A V2 | B 舊版 | B V2 |
 |---|---:|---:|---:|---:|
@@ -181,7 +181,7 @@ V2 每個波段 48 張，對應 8 個 visit 各 6 張。先用官方 F770W 的 W
 
 `QA/locations.png` 標示天空格、A/B 和三處旋臂。量中心中位數減鄰近環帶中位數，半徑 A/B 22 px、旋臂 9 px，環帶比半徑多 11 至 23 px。V3 到 V4 的 A/B 對比變化皆小於 0.002 MJy/sr，旋臂三處各波段皆小於 3%。局部檢查無法約束全場瀰漫光。F770W 仍有微弱條紋，F1500W 左上仍有寬暗區。外圍天空集中兩角，未以高階曲面追逐局部起伏。此零點只供相對亮度使用。
 
-[重跑指令與 pipeline 開關](../../../Toolkit/stacking.md#test-miri-columns-and-a-sky-plane)
+[方法與 pipeline 開關](../../../Toolkit/stacking.md#test-miri-columns-and-a-sky-plane)
 
 ## 七波段混色 · 本機 MIRI V4 與 HST V9
 
@@ -201,7 +201,7 @@ V2 每個波段 48 張，對應 8 個 visit 各 6 張。先用官方 F770W 的 W
 
 預設 D 將光學座標的 1.48 次方映射至色帶 0–60%，紅外座標映射至 73–100%。以紅外增益 0.15148 × 0.65 約 0.09846、混合指數 1.83 算兩端權重，先混合色帶位置再取色。所有版本固定顯示亮度 Y，強光處依色域降低彩度。F 以反向紅外色階檢查亮結。增益是顯示選擇，不能解釋成兩儀器實測的能量比。數值設定見 `mix.json`。
 
-[重跑與輸出自訂配方](../../../Toolkit/color.md#ic-2163-seven-band-palettes)
+程式在標籤 `before-unify` 的 `scripts/ic2163_palette.py`
 
 ## 赫羅圖 A 的層次與 F 的橘色過渡
 
@@ -213,7 +213,7 @@ V2 每個波段 48 張，對應 8 個 visit 各 6 張。先用官方 F770W 的 W
 
 F1 在分析格只平滑色帶位置與彩度，位置用原值、σ4.5 和 σ10 px 的 10%、60%、30% 加權。F2 在 F1 基礎上將色帶相對中央伸展 1.075 倍、彩度乘 1.15。AF 採 F2 色彩與 A3 的亮度。亮度增強用 1、4、13、25 px 高斯平滑的相鄰差，壓制暗部、邊界和高光。橘色連通區數 F 228、F1 72、F2 66、AF 74。F2 橘色範圍也縮小到 21,583 像素，區塊數受門檻影響，勿視為星團數或雜訊量。另在交界區比較全尺寸 5 和 32 px 高斯差圖，F → F2 色差 RMS 0.03125 → 0.02226，明暗 RMS 都是 0.03750。保留原稿檢查小尺度真實色差。細小結構和暗部亮度顆粒仍可見。
 
-[重跑 A 與 F 的比較](../../../Toolkit/color.md#ic-2163-a-and-f-color-controls)
+程式在標籤 `before-unify` 的 `scripts/ic2163_depth.py`
 
 ## 兩核心中點下方的橘色
 
@@ -221,7 +221,7 @@ F1 在分析格只平滑色帶位置與彩度，位置用原值、σ4.5 和 σ10
 
 04 對三個 MIRI 波段各自取 σ2.4 px 平滑後的對數亮度，減去 σ23 px 的局部均值，再取三者中位數。顯示換算把平滑值下限設為零並加 0.45 MJy/sr，原始帶符號像素保留。依此調整暖色，兩點的取色位置變成 0.702 和 0.666。以 x=695–890、y=399–535 為全效區，向外羽化到 x=600–985、y=340–607，再於全尺寸依線性光混合。這是局部配色試驗，無法由橘色直接推論溫度。AF、F2 羽化範圍外零像素差異，線性亮度最大絕對誤差分別為 0.0000150、0.0000154。
 
-[重跑交界處的配色比較](../../../Toolkit/color.md#ic-2163-junction-color-trial)
+程式在標籤 `before-unify` 的 `scripts/ic2163_junction.py`
 
 ## 橘色跟著紅外線亮度走 · 取代局部遮罩
 
@@ -239,7 +239,26 @@ F1 在分析格只平滑色帶位置與彩度，位置用原值、σ4.5 和 σ10
 
 色帶座標與紅外亮度各取高斯 σ2 減 σ23 px 的局部起伏，交界區相關係數 AF 0.34、S1 0.59、S2 0.64。新規則直接使用紅外亮度，相關上升是設計結果，只用來確認顏色對得上結構。線性亮度與 AF 的最大差異小於 0.000017。
 
-[重跑指令](../../../Toolkit/color.md#ic-2163-color-that-follows-infrared-brightness)
+程式在標籤 `before-unify` 的 `scripts/ic2163_follow.py`
+
+## 重跑整條流程
+
+數值和步驟在 [ic2163.py](../../../targets/ic2163.py)、[_ic2163_bands.py](../../../targets/_ic2163_bands.py) 和 [_ic2163_hst.py](../../../targets/_ic2163_hst.py)。每一步缺的輸入會改讀目標資料夾裡已完成的成品，所以可以只重跑其中一步。
+
+```bash
+~/HST/hst_env/bin/python -m hst ic2163            # 列出 HST 的步驟
+jwst_env/bin/python -m targets ic2163             # 列出 MIRI、修補、星點到桌布的步驟
+jwst_env/bin/python -m targets ic2163 picture     # 只重做第 20 版桌布，約一分鐘
+```
+
+2026-12-26 重寫後的核對結果：
+
+- 第 20 版的 PNG 和三張 JPG 與舊檔完全相同。
+- HST 各階段從舊的輸入重跑，拼圖、定位、降噪結果相同，天空常數最多差 9 × 10⁻¹¹。宇宙射線標記重跑了 25 組中的 4 組。整條 HST 流程沒有從頭連續跑過。
+- F336W、F770W 銳化層和 MIRI PSF 有捨入等級的差異，最大 2.4 × 10⁻⁴，訊號約 6 到 20。
+- MIRI 的 `columns`、`plane`、`flat` 需要對齊後的曝光檔，那些檔案在 2026-12-24 刪掉了，只能分段核對，要重跑得從 UNCAL 開始。
+
+F336W 指向 01 約 9 像素的偏移由 `positions` 步驟修正。只換標頭的 B 座標還差 9.15 像素，修正後的成品與 F555W 的中位差約 0.5 像素。
 
 ## 桌布 13 到 20 號
 

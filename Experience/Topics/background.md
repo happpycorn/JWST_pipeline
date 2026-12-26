@@ -18,18 +18,18 @@ Start with the **linear, single-band mosaic** and the original exposure footprin
 | [Stage 1](../../core/pipeline12.py) | Requests SIRS for reference-pixel correction. The extra science-pixel row estimator is disabled by default. | Check the run settings in the manifest against [config.py](../../config.py). Older products can predate these defaults. |
 | [Stage 3](../../core/graph_bg_matcher.py) | Masks nonzero DQ, projects B onto A, estimates the mode of B − A on overlaps, then solves one additive constant per slice. The first slice sets the reference. | A disconnected graph of valid overlaps cannot determine relative levels between islands. Even a connected graph with small residuals can leave within-slice gradients. |
 | [NIRCam Stage 3.5](../../core/destripe_selfblur.py) | Joins available amplifier slices per detector, subtracts a masked Gaussian blur to estimate row residuals, then removes each row's median residual from the original. Defaults are σ = 64 px and 30 usable pixels per row. [Re-stacking](../../core/mosaic.py) includes background matching again. | This step updates both `*_tweakreg.fits` and the coadd **in place**. Preserve an untouched branch for comparisons. Check `SBLUR` and `SBSIGMA`. A mixed completion state within a detector group requires investigation. |
-| [MIRI Stage 3.5](../../core/miri_selfblur.py) | Off by default. The optional column estimator checks agreement between opposite detector ends before subtracting narrow structure. | Compare both detector axes, split exposures and sky boxes. See the [IC 2163 replay](../../Toolkit/stacking.md#test-miri-columns-and-a-sky-plane). |
+| [MIRI Stage 3.5](../../core/miri_selfblur.py) | Off by default. The optional column estimator checks agreement between opposite detector ends before subtracting narrow structure. | Compare both detector axes, split exposures and sky boxes. See [MIRI columns and a sky plane](../../Toolkit/stacking.md#test-miri-columns-and-a-sky-plane). |
 
 In `04_stage3/_bg_offsets_cache_*.json`, match `input_signatures` to the actual slices. For schema v3, use `diagnostics.per_file` to find extreme offsets or weakly connected slices, then locate `worst_edges` on the sky. Check whether outliers share a visit or detector. The file signature uses name, size and modification time. Use separate working directories and distinct coadd names for algorithm comparisons so old pair, offset or projection caches cannot mask a change in settings.
 
-To compare the overlap estimators on the same pixels, run [compare_bg_stat.py](../../tools/compare_bg_stat.py) from the repository root with `STAGE3` set to a directory containing the tweakreg slices.
+To compare the overlap estimators on the same pixels, run [the comparison](../../core/background_check.py) from the repository root with `STAGE3` set to a directory containing the tweakreg slices.
 
 ```bash
-jwst_env/bin/python tools/compare_bg_stat.py "$STAGE3" \
-  --output background-comparison.json --limit 48 --k 10
+jwst_env/bin/python -m core compare-background "$STAGE3" \
+  -o background-comparison.json --limit 48 -k 10
 ```
 
-Use a fresh report path. This reads the slices and writes only a report. Compare `rms_median` and `rms_mode` together with `n_pairs` and `n_slices`. A lower edge residual RMS measures internal agreement. A small subset can be disconnected or miss the problem area. For a full comparison use `--limit 0` and match `--k` to `BG_MATCH_K_NEIGHBORS`. Inspect the mosaic separately for lost extended emission.
+Use a fresh report path. This reads the slices and writes only a report. Compare `rms_median` and `rms_mode` together with `n_pairs` and `n_slices`. A lower edge residual RMS measures internal agreement. A small subset can be disconnected or miss the problem area. For a full comparison use `--limit 0` and match `-k` to `BG_MATCH_K_NEIGHBORS`. Inspect the mosaic separately for lost extended emission.
 
 ## Crowded fields and galaxies
 
@@ -46,7 +46,7 @@ The [experiment log](../../NOTES.md) records successive decisions. Search for `D
 |---|---|
 | Legacy per-amplifier row subtraction | A bright F200W amplifier looked statistically clean. The removed offset correlated +0.77 with the nebula, leaving a trough about 1.7% deep. Systematic losses survived dithering. |
 | Seven-row high-pass | Preserved slow detector drift along with the scene. F115W showed conspicuous vertical stripes after projection. |
-| [Skyloop](../../core/skyloop.py) | Back-projecting and subtracting a coadd helped weak F115W. Across three F200W iterations, median residual correlation fell from 0.463 to 0.329 while the bright amplifier went from −0.024 to −0.289. Overcorrection grew and rectangles remained. Experimental only. |
+| Skyloop, removed | Back-projecting and subtracting a coadd helped weak F115W. Across three F200W iterations, median residual correlation fell from 0.463 to 0.329 while the bright amplifier went from −0.024 to −0.289. Overcorrection grew and rectangles remained. Experimental only. |
 | Mosaic mask and full-width variants | Masking improved the F200W example from +0.77 to +0.04. Bright rows with no sky still lacked a reliable offset. Full-width estimates reduced amplifier discontinuities. |
 | SIRS and full-width self-blur | Adopted for six L483 bands. One rate-image test gave 0.01582 → 0.01171 for the sky stripe metric with SIRS. A separate slice test found roughly 83% suppression at σ = 64 px. Inspect broad residuals around 500 px and any structure aligned with the rows. F187N still showed large rectangles. |
 
@@ -56,14 +56,16 @@ The [experiment log](../../NOTES.md) records successive decisions. Search for `D
 
 **Tests 09–12 separated level agreement from repeatability.** In trials 10–12 the exposure tests used one 512 × 512 area centered at (7500, 9500) on the F212N mosaic, observation `jw05114010002`. The two halves share detector and visit systematics.
 
+The scripts of these tests, named `diagnose_n159_*` and `correct_n159_f212n_roi.py`, are in `scripts/` at tag `before-unify`.
+
 | Test | Evidence and decision |
 |---|---|
-| [09 · Signed contrast](../../scripts/diagnose_n159_line_contrast.py) | Compare three continuum assumptions on the larger crop. Agreement in sign can survive a shared background bias. Preserve negative differences. |
-| [10 · Split exposures](../../scripts/diagnose_n159_split_half.py) | Compare exposures 1+3 against 2+4. Constant adjustments brought the 212 contrast difference from −1.140 to +0.002 MJy/sr. Smoothed correlation stayed at 0.667. The negative F470N − F460M structure repeated in both halves. |
-| [11 · Plane versus constant](../../scripts/diagnose_n159_background_cv.py) | Fit same-sky differences to exposure 1 on alternating 32 × 32 tiles. Held-out smoothed 212 correlation improved from 0.688 to 0.734. Fine structure barely changed. F470N showed no consistent gain. |
-| [12 · Selective F212N correction](../../scripts/correct_n159_f212n_roi.py) | Only exposure 3 qualified for a plane. The F212N median difference improved from −1.007 to −0.012 MJy/sr, while MAD rose from 1.202 to 1.208. Kept as a local diagnostic. |
+| 09 · Signed contrast | Compare three continuum assumptions on the larger crop. Agreement in sign can survive a shared background bias. Preserve negative differences. |
+| 10 · Split exposures | Compare exposures 1+3 against 2+4. Constant adjustments brought the 212 contrast difference from −1.140 to +0.002 MJy/sr. Smoothed correlation stayed at 0.667. The negative F470N − F460M structure repeated in both halves. |
+| 11 · Plane versus constant | Fit same-sky differences to exposure 1 on alternating 32 × 32 tiles. Held-out smoothed 212 correlation improved from 0.688 to 0.734. Fine structure barely changed. F470N showed no consistent gain. |
+| 12 · Selective F212N correction | Only exposure 3 qualified for a plane. The F212N median difference improved from −1.007 to −0.012 MJy/sr, while MAD rose from 1.202 to 1.208. Kept as a local diagnostic. |
 
-**Version 13 supplied relative offsets for display.** [The N159 fit](../../scripts/n159_seams.py) used approximate amplifier footprints and a nearby continuum predictor, excluded bright regions, and reserved one fifth of spatial blocks. Only the additive footprint term was removed. The [final processing record](../Projects/n159/processing.md) describes how the offsets were reused.
+**Version 13 supplied relative offsets for display.** The fit, now in [seams.py](../../Toolkit/seams.py), used approximate amplifier footprints and a nearby continuum predictor, excluded bright regions, and reserved one fifth of spatial blocks. Only the additive footprint term was removed. The [final processing record](../Projects/n159/processing.md) describes how the offsets were reused.
 
 | Held-out measure in MJy/sr | F212N with F210M | F470N with F460M |
 |---|---:|---:|

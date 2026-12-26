@@ -1,5 +1,7 @@
 # N159 / Proposal 5114 管線筆記
 
+> **這是歷史紀錄，指令保持當時的寫法。** `scripts/`、`tools/`、`n159/` 和 `core/skyloop.py` 已在 2026-12-26 併入共用模組，原檔在 git 標籤 `before-unify`。現在的指令看 [Toolkit](Toolkit/README.md)，每個功能搬到哪裡看 [functions.md](Toolkit/functions.md)，還沒解決的事看 [open-items.md](Experience/open-items.md)。
+
 下方保留至 2026-09-18 的管線實驗與當時的待辦。第 55 版的定稿和第 56 社群輸出見
 [N159 指南](Experience/Projects/n159/README.md)，可複用的做法見 [結案經驗](Experience/Projects/n159/lessons.md)，現行入口見
 [PIPELINE.md](PIPELINE.md)。

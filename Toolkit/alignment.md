@@ -2,20 +2,20 @@
 
 [Toolkit](README.md) · [Single-band stacking](stacking.md) · [Separation](separation.md) · [Stars](stars.md)
 
-Use [run_alignment_job.py](../scripts/run_alignment_job.py) when every selected filter has exactly one `<target>/<filter>/04_stage3/*final_i2d.fits`. It reads those files directly. A separate deconvolution product does not enter this step automatically.
+Use `python -m core align` when every selected filter has exactly one `<target>/<filter>/04_stage3/*final_i2d.fits`. It reads those files directly. A separate deconvolution product does not enter this step automatically.
 
 ## Make a new WCS projection
 
-Set `run_dir` to the directory containing your reviewed `pipeline_tasks.json` from [ingest](ingest.md). Choose filters present in that file. Use a fresh output directory for every comparison. The command creates that directory and refuses to reuse it.
+The target is a folder under `ROOT_DIR`. Use a fresh output directory for every comparison. The command creates that directory and refuses to reuse it.
 
 ```bash
-jwst_env/bin/python scripts/run_alignment_job.py F115W F140M \
-  --tasks "${run_dir:?}/pipeline_tasks.json" --output-dir "$HOME/jwst-alignment-trial-01"
+jwst_env/bin/python -m core align "${TARGET:?}" --bands F115W F140M \
+  -o "$HOME/jwst-alignment-trial-01"
 ```
 
-Omitting the positional filters uses `enabled: true` rows. Explicit names override that switch. `--all` includes disabled rows and cannot be combined with positional filters. For a paired filter use a quoted name such as `'F444W;F470N'`.
+`--tasks FILE` takes the `enabled: true` rows of a task file instead of `--bands`. For a paired filter use a quoted name such as `'F444W;F470N'`.
 
-Without `--output-dir`, output goes to `<target>/05_Aligned/`. Existing selected files can be replaced. Extra aligned filters block the run unless `--allow-stale` is given. Mixing runs can invalidate downstream glob-based input selection.
+Without `-o`, output goes to `<target>/05_Aligned/`. Existing selected files can be replaced. Extra aligned filters block the run unless `--allow-stale` is given. Mixing runs can invalidate downstream glob-based input selection.
 
 [The alignment code](../core/alignment.py) computes a union canvas at the finest input pixel scale. Adding or removing a filter can change both the WCS and the shape. Check the printed memory estimate for a single float64 plane and budget for multiple working arrays.
 

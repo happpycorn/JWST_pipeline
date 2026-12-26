@@ -16,30 +16,42 @@ Build NIRCam and MIRI mosaics, diagnose uneven backgrounds, and turn registered 
 
 ## Run locally
 
-From the repository root on WSL/Linux with Python 3.12, create the main environment. The second requirements file below adds the N159 renderer and test dependencies. Rendering also needs g++ with OpenMP.
+From the repository root on WSL/Linux with Python 3.12, create the main environment. Rendering star fields also needs g++ with OpenMP.
 
 ```bash
 python3.12 -m venv jwst_env
-jwst_env/bin/python -m pip install -r requirements-jwst.txt -r n159/requirements.txt
+jwst_env/bin/python -m pip install -r requirements-jwst.txt
 jwst_env/bin/python -m Toolkit --help
 PYTHONDONTWRITEBYTECODE=1 jwst_env/bin/python -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 ~/HST/hst_env/bin/python -m unittest discover -s tests/hst   # Hubble
 ```
 
-Of the six standalone [FITS operations](Toolkit/README.md#fits-layer-conventions), five use only NumPy, SciPy and Astropy. The per-band `restore` command also needs OpenCV from `n159/requirements.txt`. Tests use synthetic inputs. To generate theoretical PSFs, create a separate environment for STPSF's NumPy requirement and set `STPSF_PATH` to its reference directory. See Stage 7 in [the log](NOTES.md).
+Of the six standalone [FITS operations](Toolkit/README.md#fits-layer-conventions), five use only NumPy, SciPy and Astropy. The per-band `restore` command also needs OpenCV. Tests use synthetic inputs. To generate theoretical PSFs, create a separate environment for STPSF's NumPy requirement and set `STPSF_PATH` to its reference directory. See Stage 7 in [the log](NOTES.md).
 
 ```bash
 python3.12 -m venv stpsf_env
 stpsf_env/bin/python -m pip install -r requirements-stpsf.txt
 ```
 
+Hubble runs in a third environment, [requirements-hst.txt](requirements-hst.txt), because DrizzlePac pins its versions. See [the setup](Experience/Projects/ic2163-ngc2207/hst/README.md#重跑).
+
 ## Before processing observations
 
-1. Check data, CRDS and scratch paths plus target-specific exclusions in [config.py](config.py). The checkout has local WSL defaults. Follow [ingest](Toolkit/ingest.md) to generate and review a separate task file. Scout enables all rows. Explicit filters can override disabled rows.
+1. Check data, CRDS and scratch paths in [config.py](config.py), and exposure rules of the target in `targets/` ([format](core/selection.py)). The checkout has local WSL defaults. Follow [ingest](Toolkit/ingest.md) to generate and review a separate task file. Scout enables all rows. Explicit filters can override disabled rows.
 2. [main.py](main.py) skips existing final mosaics. Deconvolution and cross-band alignment are off by default. `--resume-postprocess` can modify existing slices in place. Check the per-band results in `_run_manifests/` and preserve the task file and `alignment_manifest.json`.
 3. Inspect both detector-row residuals and tile offsets. A consistent [background fit](Experience/Topics/background.md) can still remove real emission in a crowded field. Keep pre-repair coverage, signed working layers and independent exposure checks. Use calibrated exposures with uncertainties for photometry and line measurements.
 
 ## Repository and data
 
-[Toolkit](Toolkit/README.md) contains operational guides and independent FITS commands. [Experience](Experience/README.md) indexes decisions, measurements and project recipes. Existing imports and launch paths stay in [core](core/), [scripts](scripts/), [tools](tools/) and [n159](n159/).
+[Toolkit](Toolkit/README.md) contains operational guides and independent FITS commands. [Experience](Experience/README.md) indexes decisions, measurements and project recipes. The code has four parts, and [the function list](Toolkit/functions.md) maps every operation to its module.
+
+| Folder | Holds | Run |
+|---|---|---|
+| [Toolkit](Toolkit/) | Operations for any telescope: common grid, PSF, stars, separation, restoration, tone, color, export | `python -m Toolkit --help` |
+| [core](core/) | JWST download, calibration, stacking and alignment | `python main.py`, `python -m core --help` |
+| [hst](hst/) | Hubble cosmic rays, registration, drizzle, sky and mosaics | `~/HST/hst_env/bin/python -m hst ic2163` |
+| [targets](targets/) | Values and step list of each finished picture | `python -m targets` |
+
+A new telescope needs its own download and calibration package. Everything after the calibrated mosaic is shared. The programs from before the merge are at tag `before-unify`.
 
 Git stores code, documentation, tests and selected small reports. Observations, local task selections, CRDS/STPSF data, work layers, finished images and some project recipes live outside Git. See the [project inventory](Experience/Projects/README.md) before attempting a replay.

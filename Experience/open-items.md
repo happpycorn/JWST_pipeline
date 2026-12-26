@@ -2,7 +2,7 @@
 
 [Experience](README.md) · [Projects](Projects/README.md) · [What each module does](../Toolkit/functions.md)
 
-Collected on 2026-12-26 from both project logs while the programs were merged. Older TODOs that are not listed here were finished, dropped or replaced. The dates in [NOTES.md](../NOTES.md) show when each one was written.
+Collected on 2026-12-26 from both project logs while the programs were merged. Older TODOs that are not listed here were finished, dropped or replaced. The 9 pixel offset of F336W in the Hubble notes was one of them: the registration step removes it. The dates in [NOTES.md](../NOTES.md) show when each one was written.
 
 ## Data that still has a known flaw
 
@@ -22,6 +22,15 @@ Collected on 2026-12-26 from both project logs while the programs were merged. O
 - **F2100W alignment.** The star scatter is zero before and after, so this check cannot tell agreement from no match.
 - **`DESTRIPE_CONTAM_THRESHOLD`** has not been tried on a crowded field.
 - **ZTF.** There is no ZTF code yet. It needs a download and calibration step only. The common grid, star, background, separation and picture modules do not depend on the telescope.
+
+## Steps that were only checked in parts
+
+| Item | What was checked | What is missing |
+|---|---|---|
+| Hubble chain | Every stage against its saved output, from saved inputs | One run from the raw files to `cleaned`. Cosmic-ray flags were repeated for 4 of 25 groups |
+| IC 2163 MIRI `columns`, `plane`, `flat` | Column offsets from the CAL files, and the saved corrections applied again | A full run. The aligned exposures were deleted on 2026-12-24, so it starts from UNCAL |
+| IC 2163 `restored` | F555W with a new GraXpert run | F814W |
+| N159 exposure rule `159S` | Unit test | No exposures of N159 are left on the disks to try it on |
 
 ## Labels to watch
 
