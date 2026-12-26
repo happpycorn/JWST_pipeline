@@ -8,6 +8,7 @@ from astropy.io import fits
 
 from hst.measure import confidence, read
 from hst.project import UNIT
+from Toolkit.groups import rim_profile
 
 
 def reference(measures, family):
@@ -61,12 +62,6 @@ def distance(conf, size):
 
 def feather(c):
     return np.maximum(0.0001, np.clip((distance(c, 13) - 5) / 35, 0, 1) ** 2)
-
-
-def rim_profile(samples):
-    # Limit the correction to bins that independently show the same signed deficit.
-    values = [b if abs(t - b) < abs(t) and b < 0 and d < 32 else 0.0 for d, b, t, n in samples]
-    return [s[0] for s in samples] + [40.0], values + [0.0]
 
 
 def rim_bias(c, sl, shape, samples):
