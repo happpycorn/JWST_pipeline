@@ -2,7 +2,7 @@
 
 import ctypes
 import subprocess
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,7 +12,7 @@ I, F, D = ctypes.c_int, ctypes.c_float, ctypes.c_double
 F4, F8, U2 = (np.ctypeslib.ndpointer(t, flags="C_CONTIGUOUS") for t in ("f4", "f8", "u2"))
 SIGNATURES = {
     ("stars", "render"): [F4, I, I, I, I, F8, I, F4, F4, D, I],
-    ("wings", "add"): [F4, I, I, F4, I, F4, I],
+    ("wings", "add"): [F4, I, I, F4, I, F4, I, F],
     ("tone", "disc"): [U2, F4, F4, I, I, I, F, F, I],
     ("tone", "spline"): [F4, F4, I, I, I, I],
 }
@@ -20,7 +20,7 @@ SIGNATURES = {
 FLAGS = {"stars": ["-ffast-math"], "wings": ["-ffast-math"], "tone": []}
 
 
-@lru_cache(maxsize=None)
+@cache
 def library(name):
     source = Path(__file__).parent / "cpp" / f"{name}.cpp"
     with TemporaryDirectory(prefix="toolkit-") as tmp:

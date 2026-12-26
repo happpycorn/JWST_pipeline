@@ -5,6 +5,8 @@ import numpy as np
 from astropy.io import fits
 from scipy import fft
 
+from . import layers
+
 
 def read_psf(path, band, header, grid):
     """Select a centered PSF in image pixels, including the archived BANDn format."""
@@ -142,3 +144,57 @@ def restore(image, args, header, grid):
         image[start:stop] = trial[start-top:stop-top]
     return {"R53MODE": args.mode, "R53NOISE": noise, "R53MID": mid,
             "R53BAND": args.band or header.get("FILTER", "unknown")}
+
+
+def in_strips(x, kernel, noise, mid, halo=80):
+    out = np.empty_like(x)
+    for j in range(0, len(x), 640):
+        lo = max(0, j - halo)
+        part = restore_block(x[lo : j + 640 + halo], kernel, noise, mid)
+        out[j : j + 640] = part[j - lo : j - lo + 640]
+    if not np.array_equal(np.isfinite(x), np.isfinite(out)):
+        raise ValueError("Restoration changed valid support")
+    return out
+
+
+def star_weight(shape, pos, radius=11, fade=4):
+    """1 away from stars, 0 within `radius` pixels, with a smooth edge."""
+    m = np.ones(shape, "u1")
+    for x, y in np.asarray(pos):
+        cv.circle(m, (round(float(x)), round(float(y))), radius + 2 * fade, 0, -1)
+    d = cv.distanceTransform(1 - m, cv.DIST_L2, 5)
+    t = np.clip(d / (2 * fade), 0, 1)
+    return (1 - t * t * (3 - 2 * t)).astype("f4")
+
+
+def trusted(before, after, weight, fine=0.9):
+    """Add only the part of the restoration that independent bands confirm.
+
+    On cloud away from stars, detail from 1.5 px up repeats between separately exposed
+    bands. Below 1 px it is mostly noise, so the correction loses that scale. At removed
+    stars it only sharpens residuals into rings, so `weight` is 0 there.
+    """
+    good = np.isfinite(before) & np.isfinite(after)
+    w = good.astype("f4")
+    c = cv.GaussianBlur(np.where(good, after - before, 0).astype("f4"), (0, 0), fine)
+    c /= np.maximum(cv.GaussianBlur(w, (0, 0), fine), 1e-3)
+    return np.where(good, before + weight * c, before).astype("f4")
+
+
+def restore_layer(source, dest, kernel, weight=None, offset=None):
+    """Restore one starless band file, after an optional additive offset image."""
+    x = layers.read(source)[0]
+    if offset is not None:
+        x -= offset
+    noise, mid = statistics(x)
+    out = in_strips(x, kernel, noise, mid)
+    notes = [f"53A restoration, noise {noise:.5f}, mid {mid:.4f}."]
+    if weight is not None:
+        out = trusted(x, out, weight)
+        notes.append("Restoration kept without its finest scale and star sites.")
+    if offset is not None:
+        notes.insert(0, "Subtracted relative amplifier offsets.")
+    layers.replace(source, dest, out, *notes)
+    change = (out - x)[::6, ::6] / mid
+    limits = np.round(np.nanpercentile(change, [1, 99]), 4)
+    print(source.stem, "noise", round(noise, 5), "mid", round(mid, 4), "change", limits, flush=True)

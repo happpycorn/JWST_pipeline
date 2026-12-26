@@ -2,8 +2,7 @@
 #include <cmath>
 #include <vector>
 using namespace std;
-// Copy of n159/render.cpp with two additions: the spike angle is an argument and
-// the empirical texture turns with it. first = 29.15 reproduces the N159 render.
+// The texture was measured with its first spike at 29.15 degrees and turns with it.
 // All coordinates use the top-left origin of the final mosaic.
 struct Source {
     double x, y, f, t;

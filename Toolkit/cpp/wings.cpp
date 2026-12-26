@@ -1,17 +1,17 @@
-// Copied from N159 51B: adds one tapered wide PSF per star, bilinear, to 60 arcsec.
+// Adds one tapered wide PSF per star, bilinear, out to `reach` pixels.
 #include <algorithm>
 #include <cmath>
 using namespace std;
 struct Star {float x,y,m00,m01,m10,m11,flux;};
-extern "C" void add(float *out,int h,int w,const float *psf,int n,const Star* cat,int count){
-  const float cen=(n-1)*.5f;
+extern "C" void add(float *out,int h,int w,const float *psf,int n,const Star* cat,int count,float reach){
+  const float cen=(n-1)*.5f,rr=reach;
+  const int box=int(rr)+16;
   #pragma omp parallel for num_threads(6) schedule(dynamic)
   for(int k=0;k<h;k+=64){
     for(int i=0;i<count;i++){
       const Star a=cat[i];
-      for(int j=max(k,int(a.y)-1970);j<min({h,k+64,int(a.y)+1971});j++){
+      for(int j=max(k,int(a.y)-box);j<min({h,k+64,int(a.y)+box+1});j++){
         const float y=j-a.y;
-        const float rr=60.f/.0307f;
         if(abs(y)>=rr)continue;
         float xmax=sqrt(rr*rr-y*y);
         const int lo=max(0,int(ceil(a.x-xmax))),hi=min(w,int(a.x+xmax)+1);

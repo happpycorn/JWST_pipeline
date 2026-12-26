@@ -8,6 +8,7 @@ calibrated maps of one species.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -239,3 +240,63 @@ def run(model, paths, dest, basis=None, coverage=None, stride=8, rows=100, floor
     finally:
         for h in files:
             h.close()
+
+
+# Coordinate descent for signed samples, from N159 51B. It solves the same problem as
+# `project`, accepts NaN in some bands and has no lower floor on a component.
+
+
+def descend(v, w, sigma, anchors, order, floor=0.08):
+    """Fit columns of `w` to signed samples. `order` lists the columns of each sweep."""
+    n = w.shape[1]
+    m = np.isfinite(v)
+    z = np.where(m, v, 0)
+    weights = m / (sigma[:, None] ** 2 + (floor * z) ** 2)
+    cross, rhs = [], []
+    for j in range(n):
+        idx = np.flatnonzero(w[:, j])
+        wm = weights[idx] * w[idx, j, None]
+        norm = np.maximum((wm * w[idx, j, None]).sum(0), 1e-16)
+        rhs.append((wm * z[idx]).sum(0) / norm)
+        others = [k for k in range(n) if k != j and w[idx, k].any()]
+        cross.append([(k, (wm * w[idx, k, None]).sum(0) / norm) for k in others])
+    h = np.zeros((n, v.shape[1]), "f")
+    h[: len(anchors)] = np.maximum(z[anchors], 0)
+    full, cols = h, np.arange(h.shape[1])
+    for it in range(160):
+        check = (it + 1) % 12 == 0 or it == 159
+        if check:
+            prev = h.copy()
+        for j in order:
+            q = rhs[j].copy()
+            for k, c in cross[j]:
+                q -= c * h[k]
+            np.maximum(q, 0, out=h[j])
+        if check:
+            full[:, cols] = h
+            keep = np.any(abs(prev - h) > 1e-5 * (1 + h), axis=0)
+            if not keep.any():
+                break
+            cols, h = cols[keep], h[:, keep]
+            rhs = [q[keep] for q in rhs]
+            cross = [[(k, c[keep]) for k, c in row] for row in cross]
+    return full
+
+
+def signed_layers(model, planes, inside, order, step=4, floor=0.08, threads=5):
+    """Components of signed bands in anchor units, NaN outside `inside`, and the basis."""
+    sample = np.stack([p[::step, ::step].ravel() for p in planes]).astype("f8")
+    w, sigma, _, _ = build_basis(model, sample)
+    w, sigma = (w / w.max(0)).astype("f"), sigma.astype("f")
+    anchors = model.anchors[: len(model.continuum)]
+    out = np.full((w.shape[1], *inside.shape), np.nan, "f")
+
+    def block(y):
+        m = inside[y : y + 8]
+        if m.any():
+            v = np.stack([p[y : y + 8][m] for p in planes])
+            out[:, y : y + 8][:, m] = descend(v, w, sigma, anchors, order, floor)
+
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(block, range(0, len(inside), 8)))
+    return out, w, sigma

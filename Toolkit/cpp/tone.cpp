@@ -1,4 +1,3 @@
-// Kernels copied from N159 51B (lhe.cpp, spline.cpp); only the thread count is now an argument.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
