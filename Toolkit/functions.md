@@ -59,7 +59,7 @@ Look here before writing a function. If something close exists, give it a parame
 
 ## How the versions were merged on 2026-12-26
 
-The old code had 1,114 functions in about 28,000 lines, spread over two repositories. Names repeated across files covered 527 of them, and 43 were near copies. The new code has COUNT functions in about LINES lines.
+The old code had 1,114 functions in about 28,000 lines, spread over two repositories. Names repeated across files covered 527 of them, and 43 were near copies. The new code has 768 functions in about 17,300 lines.
 
 | Operation | Versions found | Kept |
 |---|---|---|
