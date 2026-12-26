@@ -33,14 +33,14 @@ Use a fresh report path. This reads the slices and writes only a report. Compare
 
 ## Crowded fields and galaxies
 
-- **NGC 6528.** The old estimator rejected all 64 background boxes on a crowded slice. [Relaxing the allowed masked fraction](https://github.com/happpycorn/JWST_pipeline/commit/e5f5c8fdff73812e2e4ef76cc16532d1d1fce4b4) addressed this failure.
-- **Terzan 5, F115W.** A bright patch traced to large offsets on `jw05502004001`, detectors B1 and B3. The raw rates were comparable to another visit. One nominally successful background fit had only **2 of 64** valid boxes. The legacy code gained a minimum valid-box fraction. A [separate row estimator test](https://github.com/happpycorn/JWST_pipeline/commit/6db354e94c0b44fa81956451e6dc9b489c3b9120) found that faint stellar wings biased the row median. On 43 slices, the extra pass raised mean over-subtracted area from 0.080% to 0.292%.
+- **NGC 6528.** The old estimator rejected all 64 background boxes on a crowded slice. [Relaxing the allowed masked fraction](https://github.com/happpycorn/astro-pipeline/commit/e5f5c8fdff73812e2e4ef76cc16532d1d1fce4b4) addressed this failure.
+- **Terzan 5, F115W.** A bright patch traced to large offsets on `jw05502004001`, detectors B1 and B3. The raw rates were comparable to another visit. One nominally successful background fit had only **2 of 64** valid boxes. The legacy code gained a minimum valid-box fraction. A [separate row estimator test](https://github.com/happpycorn/astro-pipeline/commit/6db354e94c0b44fa81956451e6dc9b489c3b9120) found that faint stellar wings biased the row median. On 43 slices, the extra pass raised mean over-subtracted area from 0.080% to 0.292%.
 - **Terzan 5, F277W.** On 281 overlap pairs the mode reduced the graph residual RMS from 0.0956 to 0.0725 versus the clipped median. This supports the current [overlap statistic](../../telescopes/jwst/graph_bg_matcher.py). It says little about the best estimator for individual detector rows.
-- **NGC 5134.** The 20th row percentile tried for dense star fields introduced a bias that varied with the local scatter across the galaxy. On 95 slices the median gave a normalized stripe metric of 0.31 versus 0.88 for the percentile. The [adaptive estimator](https://github.com/happpycorn/JWST_pipeline/commit/80003d52d24ed87eab2c487e28504e93a29613f4) addressed this case but missed smoothly filled rows in L483.
+- **NGC 5134.** The 20th row percentile tried for dense star fields introduced a bias that varied with the local scatter across the galaxy. On 95 slices the median gave a normalized stripe metric of 0.31 versus 0.88 for the percentile. The [adaptive estimator](https://github.com/happpycorn/astro-pipeline/commit/80003d52d24ed87eab2c487e28504e93a29613f4) addressed this case but missed smoothly filled rows in L483.
 
 ## Destriping trials on L483
 
-The [experiment log](../../NOTES.md) records successive decisions. Search for `DSTRPCON=-0.056` and `SELFBLUR_SIGMA`. The [September 7 decision](https://github.com/happpycorn/JWST_pipeline/commit/3ee90ea62141e97e95987119e4b49979920f144c) supersedes the earlier proposal to enable skyloop.
+The [experiment log](../../NOTES.md) records successive decisions. Search for `DSTRPCON=-0.056` and `SELFBLUR_SIGMA`. The [September 7 decision](https://github.com/happpycorn/astro-pipeline/commit/3ee90ea62141e97e95987119e4b49979920f144c) supersedes the earlier proposal to enable skyloop.
 
 | Trial | Result on the tested data |
 |---|---|
