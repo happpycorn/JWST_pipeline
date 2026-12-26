@@ -1,7 +1,7 @@
 # N159 / Proposal 5114 管線筆記
 
 下方保留至 2026-09-18 的管線實驗與當時的待辦。第 55 版的定稿和第 56 社群輸出見
-[N159 指南](N159.md)，可複用的做法見 [結案經驗](n159/LESSONS.md)，現行入口見
+[N159 指南](Experience/Projects/n159/README.md)，可複用的做法見 [結案經驗](Experience/Projects/n159/lessons.md)，現行入口見
 [PIPELINE.md](PIPELINE.md)。
 
 ## 2026-09-16：重新打開 5114，正式撤換四成分 blind NMF

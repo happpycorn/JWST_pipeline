@@ -19,7 +19,7 @@ Start with the product you have. Run `jwst_env/bin/python -m Toolkit --help` to 
 
 - **New observations.** Start with [ingest](ingest.md), inspect the [single-band mosaics](stacking.md), then [align the selected filters](alignment.md). Keep the task file, logs and manifests with the run.
 - **Existing mosaics.** Check how each mosaic was made before reusing it. The alignment command reads Stage 3 products directly. A separate deconvolution output needs an explicit handoff.
-- **New rendering of an old project.** Start from the earliest *changed* layer. For example, [N159 version 55](../N159.md) can be rendered from saved layers without repeating calibration, star subtraction or deconvolution.
+- **New rendering of an old project.** Start from the earliest *changed* layer. For example, [N159 version 55](../Experience/Projects/n159/README.md) can be rendered from saved layers without repeating calibration, star subtraction or deconvolution.
 
 Run the examples from the repository root with the [project environment](../README.md). Paths such as `<target>/<filter>` are relative to `ROOT_DIR` in [config.py](../config.py), outside the checkout. Keep the original linear data and masks separate from repaired pixels and display layers.
 

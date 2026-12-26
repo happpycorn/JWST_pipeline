@@ -148,7 +148,7 @@ def grid(p):
     """Resample the six Stage 3 mosaics to the F200W grid."""
     paths = {b: next(source(p, b).glob("L483_*_final_i2d.fits")) for b in BANDS}
     # The F444W folder also holds six F470N exposures. This restack leaves them out.
-    paths["F444W"] = p.work / "L483_F444W_clear_i2d.fits"
+    paths["F444W"] = p.data / "07_N159_Order/Bands/L483_F444W_clear_i2d.fits"
     resample.common_grid(paths, "F200W", p.work / "grid")
 
 

@@ -10,9 +10,9 @@ Build NIRCam and MIRI mosaics, diagnose uneven backgrounds, and turn registered 
 | [Build and subtract a star model](Toolkit/stars.md) | [Where did the stellar halos come from?](Experience/Topics/stars.md) |
 | [Run a deconvolution trial](Toolkit/restoration.md) | [How did the N159 restoration branches differ?](Experience/Topics/restoration.md) |
 | [Separate continuum and features](Toolkit/separation.md) | [Which spectral models were used?](Experience/Topics/color.md) |
-| [Assemble RGB, transfer luminance and add stars](Toolkit/color.md) | [How can I reproduce N159 version 55?](N159.md) |
+| [Assemble RGB, transfer luminance and add stars](Toolkit/color.md) | [How can I reproduce N159 version 55?](Experience/Projects/n159/README.md) |
 
-[中文操作手冊](PIPELINE.md) · [N159 成品與重建](N159.md) · [原始實驗筆記](NOTES.md)
+[中文操作手冊](PIPELINE.md) · [N159 成品與重建](Experience/Projects/n159/README.md) · [原始實驗筆記](NOTES.md)
 
 ## Run locally
 

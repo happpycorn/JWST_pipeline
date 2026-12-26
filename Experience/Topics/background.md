@@ -63,14 +63,14 @@ The [experiment log](../../NOTES.md) records successive decisions. Search for `D
 | [11 · Plane versus constant](../../scripts/diagnose_n159_background_cv.py) | Fit same-sky differences to exposure 1 on alternating 32 × 32 tiles. Held-out smoothed 212 correlation improved from 0.688 to 0.734. Fine structure barely changed. F470N showed no consistent gain. |
 | [12 · Selective F212N correction](../../scripts/correct_n159_f212n_roi.py) | Only exposure 3 qualified for a plane. The F212N median difference improved from −1.007 to −0.012 MJy/sr, while MAD rose from 1.202 to 1.208. Kept as a local diagnostic. |
 
-**Version 13 supplied relative offsets for display.** [The N159 fit](../../scripts/n159_seams.py) used approximate amplifier footprints and a nearby continuum predictor, excluded bright regions, and reserved one fifth of spatial blocks. Only the additive footprint term was removed. The [final processing record](../../n159/PROCESSING.md) describes how the offsets were reused.
+**Version 13 supplied relative offsets for display.** [The N159 fit](../../scripts/n159_seams.py) used approximate amplifier footprints and a nearby continuum predictor, excluded bright regions, and reserved one fifth of spatial blocks. Only the additive footprint term was removed. The [final processing record](../Projects/n159/processing.md) describes how the offsets were reused.
 
 | Held-out measure in MJy/sr | F212N with F210M | F470N with F460M |
 |---|---:|---:|
 | P90 − P10 of block medians of narrow minus nearby band | 1.411 → 0.250 | 0.580 → 0.074 |
 | P90 absolute narrowband change over ~3″ across footprint transitions | 0.456 → 0.414 | 0.282 → 0.275 |
 
-The broad variation fell much more than the local jumps. Real sky color, noise and geometry enter these measures. The [Spitzer check](../../n159/REFERENCES.md) tested large-scale brightness ordering only. Keep this correction separate from photometry and line-flux work.
+The broad variation fell much more than the local jumps. Real sky color, noise and geometry enter these measures. The [Spitzer check](../Projects/n159/references.md) tested large-scale brightness ordering only. Keep this correction separate from photometry and line-flux work.
 
 ### Saved evidence on the observation disk
 

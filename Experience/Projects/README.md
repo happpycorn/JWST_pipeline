@@ -7,7 +7,7 @@ Paths in backticks below are on the external observation disk, relative to `ROOT
 | Target | Reopen here | Main lesson |
 |---|---|---|
 | IC 2163 + NGC 2207 | [Project record](ic2163-ngc2207/README.md), [wallpaper command](../../Toolkit/color.md#ic-2163-wallpaper) | In the shadows, show measured light with grain that matches the exposure. See [dark areas](../Topics/shadows.md). |
-| [N159 / Proposal 5114](#n159) | [Version 55 guide](../../N159.md) | Keep star removal, per-band restoration and display stars separate. |
+| [N159 / Proposal 5114](#n159) | [Version 55 guide](n159/README.md) | Keep star removal, per-band restoration and display stars separate. |
 | [L483](#l483) | [Version 11 in the N159 order](l483/README.md), [six-band model](../../scripts/run_l483_rgb_narrow.py) | Check PUPIL as well as FILTER: the old F444W mosaic contains F470N exposures. |
 | [NGC 5134](#ngc-5134) | [Pseudo-RGB projection](../../scripts/run_ngc5134_rgb.py) | A high-background band can be useful as its own layer. |
 | [Terzan 5 and NGC 6528](#crowded-fields) | [Crowded-field history](../Topics/background.md#crowded-fields-and-galaxies) | Inspect how many usable boxes and overlap constraints support a fit. |
@@ -15,17 +15,17 @@ Paths in backticks below are on the external observation disk, relative to `ROOT
 
 ## N159
 
-The adopted image uses **53D nebula + 54F stars**. Version 56 contains publication derivatives. For the final TIFF use [the three-input replay](../../N159.md) and [hash list](../../n159/inputs.sha256). For a new restoration or palette, work back to the archived inputs below.
+The adopted image uses **53D nebula + 54F stars**. Version 56 contains publication derivatives. For the final TIFF use [the three-input replay](n159/README.md) and [hash list](n159/inputs.sha256). For a new restoration or palette, work back to the archived inputs below.
 
 | Change | External starting point under `Proposal 5114/` | Record |
 |---|---|---|
-| Mosaic or relative levels | Per-filter `04_stage3/`, tests 09–12 and `13_N159_relative/` | [Seam tests](../Topics/background.md#relative-seam-correction-on-n159) · [nine-band inventory](../../n159/tasks.json) |
+| Mosaic or relative levels | Per-filter `04_stage3/`, tests 09–12 and `13_N159_relative/` | [Seam tests](../Topics/background.md#relative-seam-correction-on-n159) · [nine-band inventory](n159/tasks.json) |
 | Star subtraction | `40_N159_SL_WidePSF/models/`, `51B_N159_Full/recipe/` | [Removal and repair](../Topics/stars.md) |
 | Per-filter recovery | `53_N159_BandPSF/bands/`, `PSF53.fits` in the parent directory | [53A versus 53B](../Topics/restoration.md) |
 | Color or luminance | `53D_N159_AColorC/recipe/`, including its upstream references | [Color transfer](../Topics/color.md) |
-| Star appearance | 35 measurements, 47 reference star layer, 53D nebula | [54F renderer](../../n159/stars.py) · [validation](../../n159/REFERENCES.md) |
+| Star appearance | 35 measurements, 47 reference star layer, 53D nebula | [54F renderer](../../Toolkit/starfield.py) · [validation](n159/references.md) |
 
-The local `00_N159_Guide/功能索引.html` links the versions. Its `55/N159_recipes_13-55.zip` preserves archived code. Follow [the dependency table](../../n159/PROCESSING.md) for required data and [lessons](../../n159/LESSONS.md) for decisions. The old ten-band canvas and the nine-band final grid differ.
+The local `00_N159_Guide/功能索引.html` links the versions. Its `55/N159_recipes_13-55.zip` preserves archived code. Follow [the dependency table](n159/processing.md) for required data and [lessons](n159/lessons.md) for decisions. The old ten-band canvas and the nine-band final grid differ.
 
 ## L483
 

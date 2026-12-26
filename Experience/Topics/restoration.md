@@ -1,6 +1,6 @@
 # Choosing a deconvolution method
 
-[Toolkit](../../Toolkit/README.md) · [Star removal](stars.md) · [Color and contrast](color.md) · [N159 processing record](../../n159/PROCESSING.md)
+[Toolkit](../../Toolkit/README.md) · [Star removal](stars.md) · [Color and contrast](color.md) · [N159 processing record](../Projects/n159/processing.md)
 
 Choose the input first. A single Stage 3 image with usable stars supports an empirical point spread function (PSF). For an already starless image, recover a PSF measured before subtraction on the same grid or model it and test against the original stars. Keep an untouched control for both.
 
@@ -42,4 +42,4 @@ Under the external `Proposal 5114/53_N159_BandPSF/` directory, inspect these fil
 | `recipe/band_restore.py` | Estimate noise from faint tiles, limit the local correction, suppress it near gaps and verify finite coverage. |
 | `Compare.html`, `regions.csv` | Compare 52B and 53C at the same color, or 53B and 53C at the same luminance. Fine contrast also responds to noise and subtraction artifacts. |
 
-The external `recipe/run.sh` takes a new work directory and defaults to saved `bands/` and PSFs. Check `recipe/reference.sh` and the [dependency table](../../n159/PROCESSING.md) for the additional 06, 43, 48, 51B and 52 files. Its optional `raw` mode repeats projection and star removal from Stage 3 with additional local dependencies. The Git Richardson–Lucy command implements a different algorithm.
+The external `recipe/run.sh` takes a new work directory and defaults to saved `bands/` and PSFs. Check `recipe/reference.sh` and the [dependency table](../Projects/n159/processing.md) for the additional 06, 43, 48, 51B and 52 files. Its optional `raw` mode repeats projection and star removal from Stage 3 with additional local dependencies. The Git Richardson–Lucy command implements a different algorithm.

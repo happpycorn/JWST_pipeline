@@ -32,4 +32,4 @@ Refinement checks maximum displacement across the canvas, rotation, scale and ma
 - The default `ALIGNMENT_PRESERVE_NAN` leaves exterior gaps as NaN. Internal holes may have Gaussian estimates in the primary image. Use `FOOTPRINT` alongside finite-value tests. Intersect the required bands' masks for comparisons that require common coverage. Carry those masks through [star removal](stars.md) and [color work](color.md).
 - Compare an identical star crop and an edge crop in each band. For quantitative error or DQ checks, return to the calibrated exposures.
 
-The nine-filter [N159 task file](../n159/tasks.json) is suitable for checking the archived Stage 3 inventory. The [version 55 reconstruction](../N159.md) uses saved layers derived on its own final grid.
+The nine-filter [N159 task file](../Experience/Projects/n159/tasks.json) is suitable for checking the archived Stage 3 inventory. The [version 55 reconstruction](../Experience/Projects/n159/README.md) uses saved layers derived on its own final grid.

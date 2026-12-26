@@ -1,10 +1,10 @@
 # L483 in the order of N159
 
-[Projects](../README.md) · [Toolkit](../../../Toolkit/README.md) · [N159 version 55](../../../N159.md)
+[Projects](../README.md) · [Toolkit](../../../Toolkit/README.md) · [N159 version 55](../n159/README.md)
 
 Version 07 (2026-12-24) rebuilds the six-band picture from the Stage 3 products. It follows the N159 order: relative background, star subtraction, per-band restoration, fixed-basis fit, luminance, colour over fixed luminance, rebuilt stars. The result and every layer are in `L483/07_N159_Order/`. Earlier versions in `L483/Output/` are unchanged.
 
-Version 11 (`L483/11_Held_Highlights/`) is the final picture, chosen by the owner on 2026-12-25. The defaults in `l483_tone.py` reproduce it. It is 10 with the glow at the protostar held down as in 09. Version 10 (`L483/10_Clear_Contrast/`) is 09 with the same colour mix, more contrast and colour at filament scale. Version 09 (`L483/09_Sharp_Level/`) came before it. The owner preferred the tone of 07 but found its clouds softer than the old versions. 09 keeps that tone, adds real F200W detail, and turns the crop 1.86° so the spikes are level and the protostar is halfway up. A trial with a brighter protostar (`L483/08_BrightCore/`: HDR amount -0.03, GHS slope 3.6, white 45, shoulder 0.90) was set aside, since the core had only looked subdued on a dimmed screen. Its settings are in that folder's `Layers/settings.json`. The settings of 07 are in `07_N159_Order/Layers/settings.json`.
+Version 11 (`L483/11_Held_Highlights/`) is the final picture, chosen by the owner on 2026-12-25. The defaults of `python -m targets l483` reproduce it. It is 10 with the glow at the protostar held down as in 09. Version 10 (`L483/10_Clear_Contrast/`) is 09 with the same colour mix, more contrast and colour at filament scale. Version 09 (`L483/09_Sharp_Level/`) came before it. The owner preferred the tone of 07 but found its clouds softer than the old versions. 09 keeps that tone, adds real F200W detail, and turns the crop 1.86° so the spikes are level and the protostar is halfway up. A trial with a brighter protostar (`L483/08_BrightCore/`: HDR amount -0.03, GHS slope 3.6, white 45, shoulder 0.90) was set aside, since the core had only looked subdued on a dimmed screen. Its settings are in that folder's `Layers/settings.json`. The settings of 07 are in `07_N159_Order/Layers/settings.json`.
 
 ## What to know before reusing the data
 
@@ -17,8 +17,8 @@ Version 11 (`L483/11_Held_Highlights/`) is the final picture, chosen by the owne
 
 At matched tone, detail below 0.8 px was 2.6 to 5.4 times stronger in V1–V4 than in 07 on the bow shock. Part of that was grain and column stripes. The rest was F200W, the sharpest band, which the 07 luminance used only through the component fit.
 
-- **The fine filaments are real.** Away from stars, detail from 1.5 px up mostly correlates at 0.6 to 0.9 between separately exposed bands, and at zero when one is shifted. The restoration does not lower this. Below 1 px it is mostly noise, and at star sites the restoration only makes rings. `l483_trust.py` drops those two parts.
-- **`sharpen` in `l483_tone.py` adds F200W detail** where it follows the long-wave cloud and exceeds its own noise. F187N, which never enters the luminance, confirms it: correlation 0.24 where most is added, 0.01 when shifted.
+- **The fine filaments are real.** Away from stars, detail from 1.5 px up mostly correlates at 0.6 to 0.9 between separately exposed bands, and at zero when one is shifted. The restoration does not lower this. Below 1 px it is mostly noise, and at star sites the restoration only makes rings. `trusted` in [restoration.py](../../../Toolkit/restoration.py) drops those two parts.
+- **`sharpen` in [tone.py](../../../Toolkit/tone.py) adds F200W detail** where it follows the long-wave cloud and exceeds its own noise. F187N, which never enters the luminance, confirms it: correlation 0.24 where most is added, 0.01 when shifted.
 - **More is not better.** A looser noise limit put dark specks beside bright filaments.
 
 ## Softness was contrast
@@ -41,7 +41,7 @@ The owner likes the present colours. Use the sample and the release for contrast
 | Lower-right ray | Its star is too far away for the 60 arcsec model. A median profile along the ray is removed |
 | Core widths | STPSF widened by 0.5–4%, checked on held-out stars |
 | Warm layer | F470N excess instead of the F335M excess |
-| Tone | `SETTINGS` in [l483_tone.py](../../../scripts/l483_tone.py) lists the N159 value beside each change |
+| Tone | `SETTINGS` in [tone.py](../../../Toolkit/tone.py) lists the N159 value beside each change. `MIX` in [l483.py](../../../targets/l483.py) holds the colour mix |
 
 One error is worth remembering. The wide PSF was in detector pixels and the inner stamp in grid pixels. In the long-wave bands the outer wings were therefore four times too bright and left dark gaps in the spikes. Compare the measured and modelled spike by radius before tuning any factor.
 
@@ -51,34 +51,27 @@ A small patch of spike residue remains at the upper-right edge. The cropped file
 
 ## Commands
 
-Run from the repository root. `D` is the external L483 directory and `W` is `~/l483_work`, the folder that `l483_starfield.py` reads and writes.
+Every value that belongs to L483 is in [targets/l483.py](../../../targets/l483.py). The functions are shared and live in [Toolkit](../../../Toolkit/README.md). Observations come from the target folder. New files go to `~/scratch/l483`, or to `--work`.
 
 ```bash
-mkdir -p "$W/f444w" && cp "$D"/F444W/04_stage3/jw06785001001_02105_*_tweakreg.fits "$W/f444w/"
-jwst_env/bin/python -m scripts.l483_f444w "$W/f444w" "$W/F444W_clear.fits"
-jwst_env/bin/python -m scripts.l483_grid "$D" "$W/F444W_clear.fits" "$W/grid2"
+jwst_env/bin/python -m targets l483                  # list the steps in order
+jwst_env/bin/python -m targets l483 all
+jwst_env/bin/python -m targets l483 all --from nebula
 ```
 
-The offsets, PSFs and star list do not depend on each other. `STPSF_PATH` must point to the reference data.
+| Step | Writes | Notes |
+|---|---|---|
+| `grid` | `grid/` | Reads the restacked F444W from `07_N159_Order/Bands/` and the other five from their `04_stage3/` |
+| `offsets` | `offsets/` | F470N against F444W. The other bands are only checked |
+| `models` | `psf/` | Needs [the STPSF environment](../../../README.md#run-locally). Then the wings to 60 arcsec |
+| `stars`, `angles` | `stars/` | Catalog, list of bright stars and spike angles |
+| `subtract` | `starfit/` | Slowest step. Name bands to run some of them |
+| `starless` | `starless/` | StarNet v2 for Windows, then the repairs |
+| `restore` | `restored/` | Measured core widths, 53A restoration, no correction at stars |
+| `nebula` | `nebula/` | Components, luminance, colour. Repeat this one after a change of tone |
+| `star_layer`, `picture` | `stars/`, `picture/` | Star layer, final TIFF and JPEG, levelled crop |
 
-```bash
-jwst_env/bin/python -m scripts.l483_seams --help
-stpsf_env/bin/python scripts/l483_psf.py WAVEFRONT.fits "$W/psf" F115W F187N F200W F335M F444W F470N
-jwst_env/bin/python -m scripts.l483_wide "$W/psf" F115W F187N F200W F335M F444W F470N
-jwst_env/bin/python scripts/l483_starfield.py --help
-```
+The programs were rewritten on 2026-12-26 and every step was compared with the files behind version 11. Up to the starless nebula the arrays are identical. The final 16-bit pictures differ by at most one count. Two inputs explain what a full recomputation can change:
 
-`fitlist.csv` has x, y, ref and 1 for the off-mosaic star. It comes from `stars/bright.csv` without the row of confidence 0.3.
-
-```bash
-jwst_env/bin/python -m scripts.l483_stars fit "$W/grid2" "$W/psf" "$W/starwork/fitlist.csv" "$W/starwork" F115W F187N F200W F335M F444W F470N
-jwst_env/bin/python -m scripts.l483_stars net "$W/grid2" "$W/starwork" long
-jwst_env/bin/python -m scripts.l483_stars net "$W/grid2" "$W/starwork" short
-jwst_env/bin/python -m scripts.l483_stars final "$W/grid2" "$W/starwork" "$W/starless"
-jwst_env/bin/python -m scripts.l483_kernel "$W/grid2" "$W/psf" "$W/stars/catalog.npz" "$W/PSF_L483.fits"
-jwst_env/bin/python -m scripts.l483_restore "$W/starless" "$W/relative" "$W/PSF_L483.fits" "$W/restored"
-jwst_env/bin/python -m scripts.l483_trust "$W/starless" "$W/relative" "$W/restored" "$W/stars/catalog.npz" "$W/trusted"
-jwst_env/bin/python scripts/l483_tone.py "$W/trusted" "$W/tone"
-jwst_env/bin/python -m scripts.l483_combine "$W/tone/SL_stretched.fits" "$W/stars/stars_stretched.fits" "$W/final" L483_11
-jwst_env/bin/python scripts/l483_crop.py "$W/final/L483_11.fits" "$W/final" L483_11_crop
-```
+- **Threads.** The star fit sums in another order with another number of linear-algebra threads. With 8 threads, the value in `config.py`, old and new code agree exactly. Version 11 used the default of 16. That moves the model of the star outside the frame by about 1% in its core, which lies off the data.
+- **F470N PSF.** STPSF keeps the pixel scale of detector A5 when the detector is chosen before the filter. The saved F470N model has that error of 0.15% in scale. The new step always sets the filter first. The other five bands already did.
