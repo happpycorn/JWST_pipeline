@@ -17,9 +17,26 @@ import os
 # 目錄，這裡 Documents/JWST 本身就是容器了。
 ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 
-# 參考資料 (CRDS 快取 91 GB、STPSF 128 MB) 刻意跟 ROOT_DIR 脫鉤，留在原處。
-# 它們跟觀測目標無關、換目標不必動，而且 CRDS 那份重新下載要很久。
-REFERENCE_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
+# 做完的目標搬到這裡，規則寫在這個資料夾的 00_LAYOUT.md：先目標，再資料來源。
+ARCHIVE_DIR = Path("/mnt/d/Astronomy")
+
+# StarNet v2 的 Windows 命令列版。
+STARNET_DIR = Path("/mnt/c/Users/happp/Documents/StarNetv2CLI_Win")
+# GraXpert 的啟動腳本。
+GRAXPERT = Path.home() / "tools" / "graxpert" / "run.sh"
+
+
+def target_folder(place):
+    """依 '目標/來源' 找資料夾：進行中的在 ROOT_DIR/目標，做完的在 ARCHIVE_DIR。"""
+    active = ROOT_DIR / Path(place).parts[0]
+    found = active if active.is_dir() else ARCHIVE_DIR / place
+    if not found.is_dir():
+        raise FileNotFoundError(f"找不到 {active} 或 {found}")
+    return found
+
+
+# 參考資料跟觀測目標無關，刻意跟 ROOT_DIR 脫鉤。CRDS 快取 91 GB，重新下載要很久。
+CRDS_DIR = ARCHIVE_DIR / "_Reference" / "CRDS_cache"
 
 # ==========================================
 # 📚 CRDS 參考檔快取設定
@@ -34,7 +51,7 @@ REFERENCE_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 # 環境變數讀進模組層級的全域變數，之後再改就來不及了。core/ 底下的模組都是
 # 先 import jwst 才 import config，所以進入點 (main.py 等) 必須把 config
 # 放在所有 core.* 之前 import。
-os.environ.setdefault("CRDS_PATH", str(REFERENCE_DIR / "CRDS_cache"))
+os.environ.setdefault("CRDS_PATH", str(CRDS_DIR))
 os.environ.setdefault("CRDS_SERVER_URL", "https://jwst-crds.stsci.edu")
 
 # ==========================================
@@ -88,7 +105,7 @@ NMF_CHUNK_ROWS = 200
 # 參考資料放在 ROOT_DIR 底下，跟 CRDS_cache 同一層 —— 兩者性質相同，都是外部
 # 下載的參考檔，集中在資料碟才好備份與搬移。
 STPSF_PYTHON = Path(__file__).parent / "stpsf_env" / "bin" / "python"
-STPSF_DATA = REFERENCE_DIR / "stpsf_data" / "stpsf-data"
+STPSF_DATA = ROOT_DIR / "stpsf_data" / "stpsf-data"
 
 # Richardson-Lucy 對 PSF 與迭代次數很敏感，容易產生振鈴或不自然的尖峰，
 # 因此主管線預設不自動執行。需要時可用 scripts/run_deconv.py 個別測試。
