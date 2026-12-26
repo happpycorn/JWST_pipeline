@@ -13,7 +13,8 @@ import numpy as np
 
 from telescopes.backyard import config, fitsio, run, ssf
 from telescopes.backyard.masters import synth_master
-from tests.backyard.test_ingest import IngestFixture, PIPELINE, REPO_ROOT
+from telescopes.backyard.night import work_name
+from tests.backyard.test_ingest import IngestFixture, REPO_ROOT
 
 
 class RunTests(IngestFixture):
@@ -208,6 +209,33 @@ class RunTests(IngestFixture):
         self.assertTrue((self.target / f'{self.name}_linear.fits').is_file())
         self.assertTrue((self.root / 'M33' / 'Masters' / self.name / 'dark.fits').is_file())
         self.assertFalse((self.work / 'work').exists())
+
+    def test_target_name_with_space_runs_and_cleans(self):
+        (self.root / 'M33').rename(self.root / 'Heart Nebula')
+        self.night = self.root / 'Heart Nebula' / 'Raw' / self.name
+        self.stack['target'] = 'Heart Nebula'
+        self.write()
+        label = f'Heart Nebula/{self.name}'
+        with redirect_stdout(StringIO()):
+            self.assertEqual(run.run(label, keep_work=True), 0)
+        self.assertTrue((self.root / 'Heart Nebula/Stacks' / f'{self.name}_linear.fits').is_file())
+        work = config.WORK / work_name('Heart Nebula') / self.name
+        self.assertTrue((work / 'm33' / 'work').is_dir())
+        for value in (label, str(self.night), f'{work.parent.name}/{self.name}'):
+            self.assertEqual(run.resolve_work(value), work)
+        with redirect_stdout(StringIO()):
+            run.clean(label, True)
+        self.assertFalse((work / 'm33' / 'work').exists())
+
+    def test_work_names_stay_unique_and_inside_work(self):
+        for name in ('M33', 'Sh2-155', '心狀星雲'):
+            self.assertEqual(work_name(name), name)
+        names = ['Heart Nebula', 'Heart_Nebula', 'Heart  Nebula', "Barnard's Loop", '..', '.siril']
+        folders = [work_name(name) for name in names]
+        self.assertEqual(len(set(folders)), len(names))
+        for folder in folders:
+            self.assertRegex(folder, ssf.TOKEN_RE)
+            self.assertNotIn(folder, {'.', '..', '.siril'})
 
     def test_write_paths_reject_external_symlink(self):
         self.write()

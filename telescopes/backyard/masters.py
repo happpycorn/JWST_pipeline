@@ -13,6 +13,7 @@ from .mastercheck import adu_text, check_master
 from .night import file_stamp, format_of, key, location, signature, within
 from .review import valid_night
 from .siril import path_arg
+from .targets import normalize_name
 
 
 def synth_master(source, dest, add_adu, offset=None):
@@ -67,7 +68,7 @@ class Masters:
                 parts = Path(borrowed).parts
                 if len(parts) != 2 or parts[0].casefold() in config.RESERVED_DIRS:
                     raise ValueError(f'{mid} 的 borrowed_from 請填 <YYMMDD> 或 <目標>/<YYMMDD_器材>：{borrowed}。')
-                path = config.ROOT / key(parts[0]) / 'Masters' / key(parts[1]) / f'{other_id}.fits'
+                path = config.ROOT / normalize_name(parts[0]) / 'Masters' / key(parts[1]) / f'{other_id}.fits'
             else:
                 name = f'{borrowed}_{self.night.data["RIG"]}' if valid_night(borrowed) else key(borrowed)
                 path = self.night.target_root / 'Masters' / name / f'{other_id}.fits'

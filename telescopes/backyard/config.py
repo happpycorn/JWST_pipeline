@@ -5,9 +5,7 @@ from pathlib import Path
 
 import config as root_config
 
-ROOT = Path(
-    os.environ.get('PIPE_ROOT') or os.environ.get('ASTRO_ROOT') or root_config.ROOT_DIR
-).expanduser().resolve()
+ROOT = root_config.ROOT_DIR.resolve()  # PIPE_ROOT、ASTRO_ROOT 由根目錄的 config.py 讀取
 WORK = ROOT / 'Work'
 DARKLIB = ROOT / 'DarkLibrary'
 MOVE_LOG = WORK / 'move_journal.jsonl'

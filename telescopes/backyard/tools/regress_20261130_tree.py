@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from time import monotonic
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from regression import PIXEL_COLUMNS, SIRIL, clone, compare, manifest, pipe, stage_set, state_at, timings, write_text
 

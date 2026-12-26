@@ -5,8 +5,10 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -24,6 +26,11 @@ from telescopes.backyard.targets import angular_distance_deg, load_targets, matc
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PIPELINE = REPO_ROOT / 'telescopes' / 'backyard'
 NOW = datetime(2026, 12, 7, tzinfo=timezone.utc)
+
+
+def pipe_cli(*args):
+    return subprocess.run([sys.executable, '-B', '-m', 'telescopes.backyard', *args], cwd=REPO_ROOT,
+                          capture_output=True, text=True)
 
 
 class IngestFixture(unittest.TestCase):
@@ -427,9 +434,25 @@ class IngestTests(IngestFixture):
         archive.touch()
         with self.assertRaisesRegex(ValueError, '先解壓縮'):
             ingest(archive, now=NOW)
+        result = pipe_cli('ingets')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('無法辨識的子指令', result.stderr)
+
+    @unittest.skipUnless(shutil.which('zsh'), 'pipe 需要 zsh')
+    def test_pipe_wrapper_reaches_cli(self):
         result = subprocess.run([str(PIPELINE / 'pipe'), 'ingets'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('無法辨識的子指令', result.stderr)
+
+    def test_measured_offset_read_from_target_night_folder(self):
+        self.fits('Lights/Light_01.fit', OFFSET=3647)
+        self.fits('Darks/Dark_01.fit', IMAGETYP='Dark')
+        notes = self.root / 'M33/Raw/261130_ZS73+2600/NOTES.md'
+        notes.parent.mkdir(parents=True)
+        notes.write_text('- dark = offset-50 master dark + 3597 ADU\n', encoding='utf-8')
+        plan, _ = self.run_ingest()
+        question, = [q for q in plan['questions'] if q['code'] == 'dark']
+        self.assertIn('實測採用 3597 ADU', question['options'][0]['description'])
 
 
 if __name__ == '__main__':

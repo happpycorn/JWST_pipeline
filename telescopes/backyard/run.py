@@ -3,12 +3,13 @@
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import shlex
 import shutil
 import time
 
 from . import config, limits, publish as delivery, qc, verify
 from .manifest import directory_lock, write_text
-from .night import Night, discover_nights, file_stamp, key, location, signature
+from .night import Night, discover_nights, file_stamp, key, location, signature, work_name
 from .stacking import Engine
 
 STATE_VERSION = 1
@@ -54,10 +55,10 @@ def resolve_work(value):
     if arg.is_absolute() or arg.exists():
         path = arg.resolve()
         if path.parent.name == 'Raw' and path.parent.parent.parent == config.ROOT:
-            return location(config.WORK / path.parent.parent.name / path.name)
+            return location(config.WORK / work_name(path.parent.parent.name) / path.name)
     parts = arg.parts
     if len(parts) == 2:
-        return location(config.WORK / key(parts[0]) / key(parts[1]))
+        return location(config.WORK / work_name(parts[0]) / key(parts[1]))
     if len(parts) == 1:
         name = key(parts[0])
         matches = []
@@ -378,7 +379,7 @@ def status(value=None):
                 next_step = next((stage for stage, state in rows.items() if state in {'partial', 'stale', 'todo'}), None)
                 if next_step:
                     redo = ' --redo stack' if delivery.collisions(engine.stack) else ''
-                    print(f'  下一步 {next_step}，執行 python -m telescopes.backyard run {night.label} --stack {name}{redo}。')
+                    print(f'  下一步 {next_step}，執行 python -m telescopes.backyard run {shlex.quote(night.label)} --stack {name}{redo}。')
                 elif 'FAIL' not in rows.values():
                     print('  已發佈。')
         except (OSError, ValueError) as exc:

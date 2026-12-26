@@ -25,6 +25,13 @@ def key(value):
     return value
 
 
+def work_name(target):
+    """目標在 Work/ 底下的資料夾名。Siril 的路徑不接受空白等字元，這類名稱改用底線並加短雜湊避免撞名。"""
+    if re.fullmatch(r'[\w][\w.+-]*', target):
+        return target
+    return f'{re.sub(r"[^\w.+-]+", "_", target)}_{sha256(target.encode()).hexdigest()[:8]}'
+
+
 def within(path, root):
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f'路徑指向資料夾外，請核對路徑與捷徑：{path}。')
@@ -112,7 +119,7 @@ class Night:
         self.target_root = location(self.path.parent.parent)
         self.target_name = self.target_root.name
         self.label = f'{self.target_name}/{self.name}'
-        self.work = location(config.WORK / self.target_name / self.name)
+        self.work = location(config.WORK / work_name(self.target_name) / self.name)
         self.master_dir = location(self.target_root / 'Masters' / self.name)
         self.plan, self.ingest_dir = self.formal_plan()
         self.sets = self.data['SETS']

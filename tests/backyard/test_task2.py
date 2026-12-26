@@ -5,7 +5,6 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-import subprocess
 from unittest.mock import patch
 
 import numpy as np
@@ -14,8 +13,9 @@ from telescopes.backyard import astrometry, config, fitsio, measure, siril
 from telescopes.backyard.answer import answer
 from telescopes.backyard.ingest import measure_raw_groups, raw_level
 from telescopes.backyard.manifest import Draft
-from telescopes.backyard.move import move, rename, unmove
-from tests.backyard.test_ingest import IngestFixture, PIPELINE, REPO_ROOT
+from telescopes.backyard.move import filter_draft_data, move, rename, split_draft, unmove
+from telescopes.backyard.night import Night
+from tests.backyard.test_ingest import IngestFixture, pipe_cli
 
 
 class SirilTests(IngestFixture):
@@ -233,8 +233,7 @@ class AnswerMoveTests(IngestFixture):
         plan, output, ids = self.staged()
         path = output / plan['drafts'][0]
         before = path.read_bytes()
-        result = subprocess.run([str(PIPELINE / 'pipe'), 'answer', str(output), f'{ids["filter"]}=Cl'],
-                                capture_output=True, text=True)
+        result = pipe_cli('answer', str(output), f'{ids["filter"]}=Cl')
         self.assertEqual(result.returncode, 2)
         self.assertIn('可用名稱：none、triband、C1', result.stderr)
         self.assertEqual(path.read_bytes(), before)
@@ -366,6 +365,73 @@ class AnswerMoveTests(IngestFixture):
         self.assertFalse((self.root / 'M33/Raw/261130_ZS73+2600').exists())
         records = [json.loads(line) for line in config.MOVE_LOG.read_text().splitlines()]
         self.assertEqual(records[-1]['event'], 'rolled_back')
+
+    def two_targets(self, exposure):
+        """同一晚的 M33（30 秒）與 NGC1499，兩者共用平場與偏壓，曝光不同時各有自己的暗場。"""
+        self.fits('M33_Light/Light_#0001.fits', adu=500)
+        self.fits('Cal_Light/Light_#0001.fits', RA=60.8, DEC=36.4, EXPTIME=exposure, adu=500)
+        self.fits('Flats/Flat_#0001.fits', IMAGETYP='Flat Frame', EXPTIME=.5, adu=32000)
+        for seconds in {30, exposure}:
+            self.fits(f'Darks/Dark_{seconds}s.fits', IMAGETYP='Dark Frame', EXPTIME=seconds)
+        self.fits('Biases/Bias_#0001.fits', IMAGETYP='Bias Frame', EXPTIME=0.001)
+        plan, output = self.run_ingest()
+        replies = dict(filter='none', site='測試')
+        _, _, stops = answer(output, [f'{q["id"]}={replies[q["code"]]}' for q in plan['questions']])
+        self.assertEqual(stops, [])
+        return output
+
+    def test_move_gives_each_target_only_its_own_darks(self):
+        output = self.two_targets(60)
+        before = self.snapshot()
+        with redirect_stdout(StringIO()):
+            batch = move(output)
+        for target, seconds in (('M33', 30), ('NGC1499', 60)):
+            path = self.root / target / 'Raw/261130_ZS73+2600'
+            self.assertEqual([p.name for p in (path / 'Darks').iterdir()], [f'Dark_{seconds}s.fits'])
+            self.assertTrue((path / 'Flats/Flat_#0001.fits').is_file())
+            self.assertTrue((path / 'Biases/Bias_#0001.fits').is_file())
+            night = Night(path)
+            night.check()
+            night.stack(next(iter(night.stacks)))
+        with redirect_stdout(StringIO()):
+            unmove(batch)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_failed_calibration_copy_is_rolled_back(self):
+        output = self.two_targets(30)
+        before = self.snapshot()
+
+        def disk_full(_source, destination):
+            Path(destination).write_bytes(b'partial')
+            raise OSError(28, 'No space left on device')
+
+        with redirect_stdout(StringIO()), patch('telescopes.backyard.move.sys.platform', 'linux'), \
+                patch('telescopes.backyard.move.shutil.copy2', side_effect=disk_full):
+            with self.assertRaisesRegex(ValueError, '已還原'):
+                move(output)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.root / 'M33').exists())
+        self.assertFalse((self.root / 'NGC1499').exists())
+
+    def test_borrowed_master_points_to_target_that_owns_it(self):
+        lender = dict(
+            SETS=dict(a=dict(kind='light'), b=dict(kind='light'), dark_a=dict(kind='dark'), dark_b=dict(kind='dark'),
+                      spare=dict(kind='flat')),
+            MASTERS=dict(ma=dict(kind='dark', frames='dark_a'), mb=dict(kind='dark', frames='dark_b')),
+            LIGHTSETS=dict(a=dict(frames='a', dark='ma'), b=dict(frames='b', dark='mb')),
+            STACKS=dict(a=dict(target='M33', lightsets=['a']), b=dict(target='M31', lightsets=['b'])))
+        tables, owners = split_draft(lender, dict(a='M33', b='M31'), ['M33', 'M31'])
+        self.assertEqual(owners, dict(a='M33', b='M31', dark_a='M33', dark_b='M31', spare='M33'))
+        self.assertEqual(tables['M31']['SETS'], {'b', 'dark_b'})
+        borrower = dict(
+            SETS=dict(c=dict(kind='light')),
+            MASTERS=dict(mb=dict(kind='dark', frames='dark_b', source_manifest='night_1.py')),
+            LIGHTSETS=dict(c=dict(frames='c', dark='mb')), STACKS=dict(c=dict(target='M45', lightsets=['c'])))
+        tables, _ = split_draft(borrower, dict(c='M45'), ['M45'])
+        roots = {('night_1.py', sid): self.root / owner / 'Raw/night1' for sid, owner in owners.items()}
+        filtered = filter_draft_data(borrower, tables['M45'], self.root / 'M45/Raw/night2', roots)
+        self.assertEqual(filtered['MASTERS']['mb']['source_manifest'], '../../../M31/Raw/night1/night.py')
+        self.assertEqual(borrower['MASTERS']['mb']['source_manifest'], 'night_1.py')
 
     def test_move_splits_multitarget_night_with_shared_calibrations(self):
         self.fits('M33_Light/Light_#0001.fits', RA=23.29, DEC=29.89, OFFSET=50, adu=500)

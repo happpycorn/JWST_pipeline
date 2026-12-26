@@ -15,7 +15,9 @@
   Work/                        中間檔與 move_journal.jsonl，隨時可 clean
 ```
 
-多目標共用同一晚的校正檔時，搬移階段會將光場分入各自 `<目標>/Raw/<晚>/`，並將共用平場／暗場以 APFS copy-on-write clone（`cp -c`）分發給各目標（非 APFS 則退回 `shutil.copy2`），確保每個目標處理完都能整包搬去封存碟。
+Siril 的路徑不接受空白等字元。目標名稱含這類字元時（例如 `Heart Nebula`），`Work/` 底下改用 `Heart_Nebula_<雜湊>`，其他資料夾維持原名。指令裡請加引號：`run "Heart Nebula/<晚>"`。
+
+多目標共用同一晚的校正檔時，搬移階段會將光場分入各自 `<目標>/Raw/<晚>/`。校正檔搬到第一個用到它的目標，沒有目標用到的留在主目標。兩個以上目標共用的平場／暗場以 APFS copy-on-write clone（`cp -c`）分發給各目標（非 APFS 則退回 `shutil.copy2`），確保每個目標處理完都能整包搬去封存碟。
 
 ## 指令
 
@@ -34,7 +36,8 @@ python -m telescopes.backyard test
 
 ## 環境變數
 
-- `ASTRO_ROOT` / `PIPE_ROOT`：資料根目錄（macOS 預設 `~/Documents/Siril`）
+- `ASTRO_ROOT`：資料根目錄（macOS 預設 `~/Documents/Siril`）
+- `PIPE_ROOT`：暫時換一個資料根目錄，兩者都設定時優先
 - `PIPE_SIRIL`：Siril CLI 執行檔路徑（預設 `/Applications/Siril.app/Contents/MacOS/siril-cli`）
 
 ## 測試

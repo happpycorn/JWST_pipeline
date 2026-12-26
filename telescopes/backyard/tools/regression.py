@@ -8,13 +8,14 @@ import subprocess
 
 import numpy as np
 
+from telescopes.backyard import config
 from telescopes.backyard.fitsio import read_image
 from telescopes.backyard.manifest import write_text
 from telescopes.backyard.run import size_text
 
 PIPELINE = Path(__file__).resolve().parents[1]
 REPO_ROOT = PIPELINE.parents[1]
-SIRIL = Path(os.environ.get('ASTRO_ROOT') or os.environ.get('PIPE_ROOT') or '/Users/corn/Documents/Siril')
+SIRIL = config.ROOT
 
 
 def clone(source, dest):

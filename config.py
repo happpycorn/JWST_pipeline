@@ -8,7 +8,8 @@ from pathlib import Path
 # 📂 路徑與目錄設定
 # ==========================================
 # 依作業系統提供預設路徑，亦可用環境變數覆寫：
-# ASTRO_ROOT / PIPE_ROOT / ASTRO_ARCHIVE / STARNET_DIR / GRAXPERT
+# ASTRO_ROOT / ASTRO_ARCHIVE / STARNET_DIR / GRAXPERT
+# PIPE_ROOT 優先於 ASTRO_ROOT，用來暫時換一個資料根目錄（例如回歸測試）。
 if sys.platform == "darwin":
     _DEFAULT_ROOT = Path("/Users/corn/Documents/Siril")
     _DEFAULT_ARCHIVE = Path("/Volumes/Corn's_Disk/Astrophotography")
@@ -31,7 +32,7 @@ else:
     _DEFAULT_STARNET = Path("/mnt/c/Users/happp/Documents/StarNetv2CLI_Win")
 
 ROOT_DIR = Path(
-    os.environ.get("ASTRO_ROOT") or os.environ.get("PIPE_ROOT") or _DEFAULT_ROOT
+    os.environ.get("PIPE_ROOT") or os.environ.get("ASTRO_ROOT") or _DEFAULT_ROOT
 ).expanduser()
 
 ARCHIVE_DIR = Path(os.environ.get("ASTRO_ARCHIVE") or _DEFAULT_ARCHIVE).expanduser()

@@ -99,84 +99,64 @@ def draft_targets(draft):
     return ordered
 
 
-def filter_draft_data(data, light_map, target, is_primary, dest_root, primary_roots):
-    """取出單一目標的自足夜間 manifest 資料（只含該目標光場與相依校正檔）。"""
+def target_tables(data, light_map, target):
+    """取出單一目標用到的 STACKS、LIGHTSETS、MASTERS 與 SETS 編號。"""
     stacks = {
-        sid: deepcopy(stack)
-        for sid, stack in data['STACKS'].items()
+        sid: stack for sid, stack in data['STACKS'].items()
         if normalize_name(stack.get('target', '')) == target
     }
     used_lids = {lid for stack in stacks.values() for lid in stack.get('lightsets', ())}
-    for lid, light in data['LIGHTSETS'].items():
-        if light_map.get(light.get('frames')) == target:
-            used_lids.add(lid)
-    lightsets = {lid: deepcopy(data['LIGHTSETS'][lid]) for lid in data['LIGHTSETS'] if lid in used_lids}
+    lightsets = {
+        lid: light for lid, light in data['LIGHTSETS'].items()
+        if lid in used_lids or light_map.get(light.get('frames')) == target
+    }
 
+    queue = [light.get(field) for light in lightsets.values() for field in ('dark', 'flat')]
+    queue.extend(stack.get('flat') for stack in stacks.values())
     needed_masters = set()
-    for light in lightsets.values():
-        for field in ('dark', 'flat'):
-            if mid := light.get(field):
-                needed_masters.add(mid)
-    for stack in stacks.values():
-        if mid := stack.get('flat'):
-            needed_masters.add(mid)
-    queue = list(needed_masters)
     while queue:
         mid = queue.pop()
-        master = data['MASTERS'].get(mid)
-        if not master:
+        if not mid or mid in needed_masters:
             continue
-        deps = []
-        if isinstance(master.get('synth'), dict) and master['synth'].get('base'):
-            deps.append(master['synth']['base'])
-        if master.get('calibrate_with'):
-            deps.append(master['calibrate_with'])
-        for dep in deps:
-            if dep not in needed_masters:
-                needed_masters.add(dep)
-                queue.append(dep)
+        needed_masters.add(mid)
+        master = data['MASTERS'].get(mid, {})
+        if isinstance(master.get('synth'), dict):
+            queue.append(master['synth'].get('base'))
+        queue.append(master.get('calibrate_with'))
+    masters = {mid: master for mid, master in data['MASTERS'].items() if mid in needed_masters}
 
-    masters = {}
-    for mid, master in data['MASTERS'].items():
-        if mid not in needed_masters:
-            continue
-        entry = deepcopy(master)
-        if source_manifest := entry.get('source_manifest'):
-            other_name = Path(source_manifest).name
-            if other_name in primary_roots:
-                entry['source_manifest'] = os.path.relpath(primary_roots[other_name] / 'night.py', dest_root)
-        masters[mid] = entry
+    frames = {entry.get('frames') for entry in (*lightsets.values(), *masters.values())}
+    sets = {
+        sid for sid, settings in data['SETS'].items()
+        if (light_map.get(sid) == target if settings.get('kind') == 'light' else sid in frames)
+    }
+    return dict(STACKS=stacks, LIGHTSETS=lightsets, MASTERS=masters, SETS=sets)
 
-    referenced_sets = {light.get('frames') for light in lightsets.values()}
-    referenced_sets.update(master.get('frames') for master in masters.values() if master.get('frames'))
-    all_referenced_nonlight = set()
-    for light in data['LIGHTSETS'].values():
-        for field in ('dark', 'flat'):
-            mid = light.get(field)
-            if mid in data['MASTERS'] and data['MASTERS'][mid].get('frames'):
-                all_referenced_nonlight.add(data['MASTERS'][mid]['frames'])
-    for master in data['MASTERS'].values():
-        if isinstance(master.get('synth'), dict) and (base := master['synth'].get('base')) in data['MASTERS']:
-            if data['MASTERS'][base].get('frames'):
-                all_referenced_nonlight.add(data['MASTERS'][base]['frames'])
-        if (cal := master.get('calibrate_with')) in data['MASTERS']:
-            if data['MASTERS'][cal].get('frames'):
-                all_referenced_nonlight.add(data['MASTERS'][cal]['frames'])
 
-    sets = {}
-    for sid, settings in data['SETS'].items():
-        kind = settings.get('kind')
-        if kind == 'light':
-            if light_map.get(sid) == target:
-                sets[sid] = deepcopy(settings)
-        elif sid in referenced_sets or (is_primary and sid not in all_referenced_nonlight):
-            sets[sid] = deepcopy(settings)
+def split_draft(data, light_map, targets):
+    """依目標拆開草稿，回傳各目標的資料表，以及每個 SET 的原檔要搬去哪個目標。
 
+    校正檔歸給第一個用到它的目標，其他用到的目標拿複製檔。沒有目標用到的留在主目標。
+    每個目標資料夾因此只會有自己 night.py 宣告過的原始檔。
+    """
+    tables = {target: target_tables(data, light_map, target) for target in targets}
+    owners = {}
+    for sid in data['SETS']:
+        owners[sid] = next((target for target in targets if sid in tables[target]['SETS']), targets[0])
+        tables[owners[sid]]['SETS'].add(sid)
+    return tables, owners
+
+
+def filter_draft_data(data, tables, dest_root, set_roots):
+    """組出單一目標的自足夜間 manifest 資料。"""
     filtered = deepcopy(data)
-    filtered['SETS'] = sets
-    filtered['MASTERS'] = masters
-    filtered['LIGHTSETS'] = lightsets
-    filtered['STACKS'] = stacks
+    for name in ('SETS', 'MASTERS', 'LIGHTSETS', 'STACKS'):
+        filtered[name] = {ident: fields for ident, fields in filtered[name].items() if ident in tables[name]}
+    for master in filtered['MASTERS'].values():
+        if source_manifest := master.get('source_manifest'):
+            # 跨晚借用時，指向那一晚實際擁有這組校正檔的目標。
+            if root := set_roots.get((Path(source_manifest).name, master.get('frames'))):
+                master['source_manifest'] = os.path.relpath(root / 'night.py', dest_root)
     return filtered
 
 
@@ -273,6 +253,13 @@ def plan_moves(plan, drafts, batch):
         draft.path.name: config.ROOT / targets_by_draft[draft.path.name][0] / 'Raw' / f'{draft.data["NIGHT"]}_{draft.data["RIG"]}'
         for draft in drafts
     }
+    splits, set_roots = {}, {}
+    for draft in drafts:
+        name = draft.path.name
+        tables, owners = split_draft(draft.data, light_target_map(draft), targets_by_draft[name])
+        splits[name] = tables
+        for sid, owner in owners.items():
+            set_roots[name, sid] = config.ROOT / owner / 'Raw' / primary_roots[name].name
 
     def check_destination(path):
         if path in destinations:
@@ -317,41 +304,32 @@ def plan_moves(plan, drafts, batch):
 
     for draft in drafts:
         night_name = f'{draft.data["NIGHT"]}_{draft.data["RIG"]}'
-        light_map = light_target_map(draft)
         targets = targets_by_draft[draft.path.name]
+        tables = splits[draft.path.name]
         primary_root = primary_roots[draft.path.name]
         primary_roots_list.append(primary_root)
 
-        # 第一階段：搬移所有光場到各自目標，共用非光場與未歸類檔先搬到主目標。
+        # 第一階段：光場搬到各自目標，校正檔搬到第一個用到它的目標，未歸類檔搬到主目標。
         for sid, settings in draft.data['SETS'].items():
             group = groups[sid]
             if not valid_set_dir(settings['kind'], settings['dir']):
                 raise ValueError(f'{sid} 的 SETS.dir 有誤，請使用該類型的合法搬移位置。')
-            if settings['kind'] == 'light':
-                owner = light_map[sid]
-                dest_root = config.ROOT / owner / 'Raw' / night_name
-                for path, name in sorted(set_filenames(settings, group).items()):
-                    add_file(Path(path), dest_root / settings['dir'] / name)
-            else:
-                for path, name in sorted(set_filenames(settings, group).items()):
-                    add_file(Path(path), primary_root / settings['dir'] / name)
+            for path, name in sorted(set_filenames(settings, group).items()):
+                add_file(Path(path), set_roots[draft.path.name, sid] / settings['dir'] / name)
         for group in unused[draft.path.name]:
             for frame in group['frames']:
                 origin = Path(frame['path'])
                 add_file(origin, primary_root / 'Unsorted' / origin.name)
 
-        # 第二階段：多目標夜晚把共用校正檔以 clone 分發給次要目標，並替每個目標產生自足 night.py。
-        for idx, target in enumerate(targets):
-            is_primary = idx == 0
+        # 第二階段：共用的校正檔以 clone 分發給其他用到的目標，並替每個目標產生自足 night.py。
+        for target in targets:
             dest_root = config.ROOT / target / 'Raw' / night_name
-            filtered = filter_draft_data(draft.data, light_map, target, is_primary, dest_root, primary_roots)
-            if not is_primary:
-                for sid, settings in filtered['SETS'].items():
-                    if settings['kind'] == 'light':
-                        continue
-                    group = groups[sid]
-                    for path, name in sorted(set_filenames(settings, group).items()):
-                        add_clone(Path(path), dest_root / settings['dir'] / name)
+            filtered = filter_draft_data(draft.data, tables[target], dest_root, set_roots)
+            for sid, settings in filtered['SETS'].items():
+                if set_roots[draft.path.name, sid] == dest_root:
+                    continue
+                for path, name in sorted(set_filenames(settings, groups[sid]).items()):
+                    add_clone(Path(path), dest_root / settings['dir'] / name)
             destination = dest_root / 'night.py'
             check_destination(destination)
             content = render_filtered(draft, filtered)
@@ -426,11 +404,16 @@ def rename(source, destination):
 def clone_file(source, destination):
     if present(destination):
         raise ValueError(f'目的地已出現，拒絕覆寫：{destination}')
-    if sys.platform == 'darwin':
-        result = subprocess.run(['/bin/cp', '-c', str(source), str(destination)], check=False)
-        if result.returncode == 0:
-            return
-    shutil.copy2(str(source), str(destination))
+    # 先寫到暫名再改名：中途失敗（例如磁碟滿）不會在目的地留下殘檔，還原才不會被擋。
+    temporary = destination.with_name(f'.pipe_clone_{uuid4().hex}')
+    try:
+        copied = sys.platform == 'darwin' and subprocess.run(
+            ['/bin/cp', '-c', str(source), str(temporary)], check=False).returncode == 0
+        if not copied:
+            shutil.copy2(str(source), str(temporary))
+        rename(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def retarget(path, old, new):

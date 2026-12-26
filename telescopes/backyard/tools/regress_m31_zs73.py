@@ -11,7 +11,7 @@
   PIPE_ROOT=$R ./pipe ingest $R/Downloads/260909
   PIPE_ROOT=$R ./pipe answer <盤點資料夾> Q001=260909 Q002=none Q003=中央大學
   PIPE_ROOT=$R ./pipe move <盤點資料夾>
-  在 $R/Raw/260909_ZS73+6D/night.py 把 recipe 改成 dict(framing=None, cosmetic=None)
+  在 $R/M31/Raw/260909_ZS73+6D/night.py 把 recipe 改成 dict(framing=None, cosmetic=None)
   PIPE_ROOT=$R ./pipe run 260909_ZS73+6D
   ./tools/regress_m31_zs73.py
 舊設定（M31s/Work/siril/ZS73_6D/*.ssf 與 Work/logs/_tests_ZS73_6D_w_noise_*.log）：
@@ -25,7 +25,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from regression import PIXEL_COLUMNS, SIRIL, compare, state_at, timings, write_text
 from telescopes.backyard.fitsio import read_image

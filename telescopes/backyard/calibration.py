@@ -127,6 +127,8 @@ def pick_library(group, kind, entries, **kwargs):
 def measured_delta(source, group, kind, base_offset, reference):
     notes = [(source if source.is_dir() else source.parent) / 'NOTES.md']
     if group['night']:
+        # 先看各目標的夜間資料夾，再看改版前以日期命名的專案。
+        notes.extend(sorted(config.ROOT.glob(f'*/Raw/{group["night"]}_*/NOTES.md')))
         notes.append(config.ROOT / f'20{group["night"]}' / 'NOTES.md')
     if kind == 'flat':
         label = Path(reference.get('path', '')).stem

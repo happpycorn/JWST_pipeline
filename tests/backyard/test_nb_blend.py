@@ -59,6 +59,10 @@ class ConfigPlatformTests(unittest.TestCase):
             with patch.dict(os.environ, {**clean_env, 'ASTRO_ROOT': '/tmp/custom-astro'}, clear=True):
                 mod = importlib.reload(config)
                 self.assertEqual(mod.ROOT_DIR, Path('/tmp/custom-astro'))
+            both = {**clean_env, 'ASTRO_ROOT': '/tmp/custom-astro', 'PIPE_ROOT': '/tmp/custom-pipe'}
+            with patch.dict(os.environ, both, clear=True):
+                mod = importlib.reload(config)
+                self.assertEqual(mod.ROOT_DIR, Path('/tmp/custom-pipe'))
         finally:
             importlib.reload(config)
 

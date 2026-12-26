@@ -33,6 +33,10 @@ def nb_blend(broad, narrow, ratio=1.0, q=0.0, k=1.0, mask=None):
     Absorbed from Siril_Merge_Tool's NBRGBEngine._compute_core with NaN/footprint safety.
     Supports 2D single channel `(H, W)` or channel-first RGB `(3, H, W)` with scalar or
     3-element `ratio`. Pixels outside `mask` or non-finite in either input become NaN.
+
+    Negative excess is set to 0 on purpose, so narrowband data only ever adds light. In empty
+    sky this keeps only the positive half of the narrowband noise and lifts the background
+    slightly. Do not use it where signed pixels must survive.
     """
     b = np.asarray(broad, dtype=np.float32)
     n = np.asarray(narrow, dtype=np.float32)
