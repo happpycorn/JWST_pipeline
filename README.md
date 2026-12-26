@@ -35,6 +35,12 @@ stpsf_env/bin/python -m pip install -r requirements-stpsf.txt
 
 Hubble runs in a third environment, [requirements-hst.txt](requirements-hst.txt), because DrizzlePac pins its versions. See [the setup](Experience/Projects/ic2163-ngc2207/hst/README.md#重跑).
 
+Personal/backyard camera stacking (macOS + Siril CLI) needs only NumPy, [requirements-backyard.txt](requirements-backyard.txt):
+
+```bash
+python -m telescopes.backyard test
+```
+
 ## Before processing observations
 
 1. Check the data paths in [config.py](config.py), CRDS and scratch paths in [settings.py](telescopes/jwst/settings.py), and exposure rules of the target in `targets/` ([format](telescopes/jwst/selection.py)). The checkout has local WSL defaults. Follow [ingest](Toolkit/ingest.md) to generate and review a separate task file. Scout enables all rows. Explicit filters can override disabled rows.
@@ -50,6 +56,7 @@ Hubble runs in a third environment, [requirements-hst.txt](requirements-hst.txt)
 | [Toolkit](Toolkit/) | Operations for any telescope: common grid, PSF, stars, separation, restoration, tone, color, export | `python -m Toolkit --help` |
 | [telescopes/jwst](telescopes/jwst/) | JWST download, calibration, stacking and alignment | `python -m telescopes.jwst run`, `python -m telescopes.jwst --help` |
 | [telescopes/hst](telescopes/hst/) | Hubble cosmic rays, registration, drizzle, sky and mosaics | `hst_env/bin/python -m telescopes.hst ic2163` |
+| [telescopes/backyard](telescopes/backyard/) | Personal/backyard camera ingest, checks and Siril CLI stacking | `python -m telescopes.backyard --help` |
 | [targets](targets/) | Values and step list of each finished picture | `python -m targets` |
 
 A new telescope gets its own folder under `telescopes/` for download and calibration. Everything after the calibrated mosaic is shared. The programs from before the merge are at tag `before-unify`.

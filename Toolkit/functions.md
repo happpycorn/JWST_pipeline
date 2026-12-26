@@ -28,7 +28,7 @@ Look here before writing a function. If something close exists, give it a parame
 | Noise reduction | [denoise.py](denoise.py) | Starlet and GraXpert, both aware of exposure depth |
 | Tone and color of a nebula | [tone.py](tone.py) | N159 51B and 53D order |
 | Tone of a galaxy with faint light | [luminance.py](luminance.py) | Keeps signed faint light and measured grain |
-| Color operations | [color.py](color.py) | sRGB curves, luminance transfer, Screen, palettes |
+| Color operations | [color.py](color.py) | sRGB curves, luminance transfer, Screen, `nb_blend` (linear NB-RGB, NaN/footprint-safe), palettes |
 | Stars over the picture, crop, export | [finish.py](finish.py), [export.py](export.py) | |
 | C++ kernels | [native.py](native.py), [cpp](cpp/) | Compiled on first use, cached outside the repository |
 

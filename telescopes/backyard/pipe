@@ -1,0 +1,8 @@
+#!/bin/zsh
+for interpreter in /opt/homebrew/opt/python@3.14/bin/python3.14 /opt/homebrew/opt/python@3.13/bin/python3.13 python3; do
+    if "$interpreter" -B -c 'import numpy' >/dev/null 2>&1; then
+        PYTHONPATH="${0:A:h:h:h}" exec "$interpreter" -B -m telescopes.backyard "$@"
+    fi
+done
+print -u2 -- '找不到可匯入 numpy 的 Python。請為 Python 3.14、Python 3.13 或 python3 安裝 numpy 後再試。'
+exit 2

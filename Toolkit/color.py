@@ -5,7 +5,6 @@ weights of the N159 recipe. Everything from LUMA on works on channel-last RGB wi
 Rec. 709 weights: a hue made of a few lights, painted at fixed luminance.
 """
 
-import cv2
 import numpy as np
 
 
@@ -28,11 +27,45 @@ def screen(nebula, stars):
     return nebula + (1 - nebula) * stars
 
 
+def nb_blend(broad, narrow, ratio=1.0, q=0.0, k=1.0, mask=None):
+    """Add continuum-subtracted narrowband excess into linear broad or RGB data.
+
+    Absorbed from Siril_Merge_Tool's NBRGBEngine._compute_core with NaN/footprint safety.
+    Supports 2D single channel `(H, W)` or channel-first RGB `(3, H, W)` with scalar or
+    3-element `ratio`. Pixels outside `mask` or non-finite in either input become NaN.
+    """
+    b = np.asarray(broad, dtype=np.float32)
+    n = np.asarray(narrow, dtype=np.float32)
+    if n.ndim != 2 or b.ndim not in (2, 3) or b.shape[-2:] != n.shape:
+        raise ValueError(f"Expected broad (H,W) or (C,H,W) matching narrow (H,W), got {b.shape} and {n.shape}")
+    if b.ndim == 2:
+        valid = np.isfinite(b) & np.isfinite(n)
+        if mask is not None:
+            valid &= np.asarray(mask) > 0
+        out = np.full(b.shape, np.nan, dtype=np.float32)
+        if not valid.any():
+            return out
+        med_n = np.float32(np.median(n[valid]))
+        med_b = np.float32(np.median(b[valid]))
+        excess = np.maximum(np.float32(0.0), (n[valid] - med_n) - np.float32(q) * (b[valid] - med_b))
+        out[valid] = b[valid] + np.float32(ratio * k) * excess
+        return out
+    ratios = [float(ratio)] * b.shape[0] if np.ndim(ratio) == 0 else [float(r) for r in ratio]
+    if len(ratios) != b.shape[0]:
+        raise ValueError(f"ratio length {len(ratios)} does not match channel count {b.shape[0]}")
+    out = np.empty_like(b, dtype=np.float32)
+    for c, r in enumerate(ratios):
+        out[c] = nb_blend(b[c], n, ratio=r, q=q, k=k, mask=mask)
+    return out
+
+
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 
 
 def blur(a, sigma):
     """Gaussian blur in float32, mirrored at the edges."""
+    import cv2
+
     return cv2.GaussianBlur(np.asarray(a, "f4"), (0, 0), sigma)
 
 
@@ -60,10 +93,14 @@ def step(y, a, b):
 
 def up(a, shape):
     """Enlarge a plane to shape."""
+    import cv2
+
     return cv2.resize(a.astype("f4"), shape[::-1], interpolation=cv2.INTER_LINEAR)
 
 
 def shrink(z, size, times):
+    import cv2
+
     return z if times == 1 else cv2.resize(z, size[::-1], interpolation=cv2.INTER_AREA)
 
 
@@ -123,6 +160,8 @@ def calm(d, light, ref, share=0.7, low=0.10, high=0.40, sigma=45.0, n=8):
     anything that stands out from its surroundings (galaxies, stars, dust filaments),
     keep their own hue and do not color the faint areas around them.
     """
+    import cv2
+
     broad = blur(light, 20) / ref
     local = np.maximum(blur(light, 2.5) / ref - 1.15 * broad - 0.02, 0)
     level = broad + 6 * cv2.dilate(local.astype("f4"), np.ones((9, 9), "u1"))

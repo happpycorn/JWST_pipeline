@@ -1,0 +1,4 @@
+# Backyard / personal camera stacking environment (macOS + Siril CLI).
+# Also install Siril (siril-cli) separately. Optional Toolkit post-processing
+# uses requirements-jwst.txt (numpy, scipy, astropy, opencv-python-headless).
+numpy>=2.0
