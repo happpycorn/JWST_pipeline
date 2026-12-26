@@ -6,16 +6,16 @@ For linear, starless bands with calibrated PSFs, go to [53A/B](#restore-a-starle
 
 ## Richardson–Lucy on a mosaic
 
-The default driver leaves deconvolution off. `python -m core deconv` accepts one 2D FITS with pixels in HDU 0 or 1. For a mosaic with isolated stars, start on its native grid before cross-filter resampling. Set `IMAGE` to the input and use new output directories.
+The default driver leaves deconvolution off. `python -m telescopes.jwst deconv` accepts one 2D FITS with pixels in HDU 0 or 1. For a mosaic with isolated stars, start on its native grid before cross-filter resampling. Set `IMAGE` to the input and use new output directories.
 
 ```bash
-jwst_env/bin/python -m core deconv "${IMAGE:?}" -n 5 --size 31 -o rl-05 &&
-jwst_env/bin/python -m core deconv "$IMAGE" -n 15 --psf rl-05/psf_used.fits -o rl-15
+jwst_env/bin/python -m telescopes.jwst deconv "${IMAGE:?}" -n 5 --size 31 -o rl-05 &&
+jwst_env/bin/python -m telescopes.jwst deconv "$IMAGE" -n 15 --psf rl-05/psf_used.fits -o rl-15
 ```
 
 - **Measure.** Inspect `psf_used.fits` and `deconv_report.png`. Adjust `--fwhm` and `--nsigma` for detection. A pedestal or off-center core can create false structure.
 - **Compare.** Inspect each `*_deconv.fits` against the untouched input at a fixed stretch. Check star peaks, ringing, faint clouds, noise, edge artifacts and tile boundaries. Keep the lowest iteration count that resolves the desired structure.
-- **Save.** Record the exact input, model and parameters. [The RL implementation](../core/deconv.py) writes a single image HDU. Preserve coverage separately. Its default destination is `07_Deconv/` beside the input and matching filenames are overwritten. Run sequentially because the scratch filename is shared. [Cross-band alignment](alignment.md) still reads the original Stage 3 path.
+- **Save.** Record the exact input, model and parameters. [The RL implementation](../telescopes/jwst/deconv.py) writes a single image HDU. Preserve coverage separately. Its default destination is `07_Deconv/` beside the input and matching filenames are overwritten. Run sequentially because the scratch filename is shared. [Cross-band alignment](alignment.md) still reads the original Stage 3 path.
 
 ## When stars are absent
 

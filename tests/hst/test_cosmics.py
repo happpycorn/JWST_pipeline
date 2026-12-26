@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from hst.cosmics import compact, guard, hits, impossible, noise
+from telescopes.hst.cosmics import compact, guard, hits, impossible, noise
 
 
 def star(shape, y, x, flux):

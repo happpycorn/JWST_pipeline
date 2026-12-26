@@ -2,9 +2,9 @@ import unittest
 
 import numpy as np
 
-from hst.background import smooth
-from hst.borders import residuals, train
 from targets._ic2163_hst import FIELD
+from telescopes.hst.background import smooth
+from telescopes.hst.borders import residuals, train
 
 
 class BackgroundTest(unittest.TestCase):

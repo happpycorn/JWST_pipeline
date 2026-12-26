@@ -3,7 +3,7 @@
 import numpy as np
 from astropy.io import fits
 
-from core.pca import _resolve_band_names
+from telescopes.jwst.pca import _resolve_band_names
 from Toolkit import unmix
 
 FOLDER = "NGC 5134/JWST"

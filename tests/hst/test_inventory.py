@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hst.folder import Folder
-from hst.inventory import check
+from telescopes.hst.folder import Folder
+from telescopes.hst.inventory import check
 
 
 class InventoryTest(unittest.TestCase):

@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from hst.denoise import compensate, reduce, scaled, wf_noise
+from telescopes.hst.denoise import compensate, reduce, scaled, wf_noise
 
 
 class ReduceTest(unittest.TestCase):

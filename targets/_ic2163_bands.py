@@ -139,7 +139,7 @@ def out_folder(p, step):
 
 def columns(p):
     """MIRI: offsets of the detector columns. Needs the aligned exposures of stage 3."""
-    from core import detector_sky as sky
+    from telescopes.jwst import detector_sky as sky
 
     dest = out_folder(p, "columns")
     for b in MIRI:
@@ -152,7 +152,7 @@ def columns(p):
 
 def plane(p):
     """MIRI: a plane through the outer sky, only used to find stars and blank sky."""
-    from core import detector_sky as sky
+    from telescopes.jwst import detector_sky as sky
 
     dest, ref = out_folder(p, "plane"), grid_wcs(p)
     cat = catalog(p.data / GAIA)
@@ -175,7 +175,7 @@ def plane(p):
 
 
 def level_plane(p, b, blank, side, ref, dest):
-    from core import detector_sky as sky
+    from telescopes.jwst import detector_sky as sky
 
     source = have(p, "columns", f"{b}_columns.fits")
     fit = sky.fit_plane(sky.cells(sky.project(source, ref, GRID), blank, side))
@@ -186,7 +186,7 @@ def level_plane(p, b, blank, side, ref, dest):
 
 def flat(p):
     """MIRI: a pattern fixed to the detector and one level per exposure."""
-    from core import detector_sky as sky
+    from telescopes.jwst import detector_sky as sky
 
     dest, ref, report = out_folder(p, "flat"), grid_wcs(p), {}
     blank = sky.blank_sky([have(p, "plane", f"{b}_flat.fits") for b in MIRI], ref, GRID, GALAXY)

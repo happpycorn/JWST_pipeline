@@ -6,14 +6,14 @@
 
 | 階段 | 入口 | 產出與確認方式 |
 |---|---|---|
-| 選資料 | `python -m core scout` | 產生任務檔，用 `-o` 指定檔名。核對 proposal、儀器、波段和搜尋範圍。目標專屬的排除條件寫在 `targets/` 的 `SELECTION`。Scouting 統計依 MAST 紀錄分組 |
-| Stage 1–3.5 | [main.py](main.py)，加 `--attempts 3` 會重試失敗的波段 | 從 `01_raw` 到 `04_stage3/*final_i2d.fits`。Stage 3 用 Gaia/TweakReg 配準、背景匹配與 mosaic。Stage 3.5 從探測器切片的逐列殘差做 self-blur，再疊合 |
-| 檢查背景 | [graph_bg_matcher.py](core/graph_bg_matcher.py) 與 `python -m core compare-background` | 檢查 offset、放大器足跡和接縫。遇到延展發射時，用分半曝光和保留區塊確認改動是否可重現 |
-| 選做單波段解捲積 | `python -m core deconv`、[stpsf_models.py](Toolkit/stpsf_models.py) `stamp` | 解捲積預設停用。個別波段用獨立輸出檢查 PSF 尺度、星點峰值及負環，通常在重投影前執行 |
-| Stage 5 跨波段對齊 | `python -m core align` 或 `main.py --align` | 指定波段，預設只做 WCS 重投影。每個波段應恰好有一個 Stage 3 成品。只有驗證過共同星點時才試 `--refine` |
-| 分析與解混 | `python -m core pca`、`python -m core nmf`。成分已知時用 [unmix.py](Toolkit/unmix.py) | 明確記錄波段和 coverage。固定基底的 `*_excess` 是相對超額分量。跨天體需重新驗證光譜模板與尺度 |
+| 選資料 | `python -m telescopes.jwst scout` | 產生任務檔，用 `-o` 指定檔名。核對 proposal、儀器、波段和搜尋範圍。目標專屬的排除條件寫在 `targets/` 的 `SELECTION`。Scouting 統計依 MAST 紀錄分組 |
+| Stage 1–3.5 | `python -m telescopes.jwst run`，加 `--attempts 3` 會重試失敗的波段 | 從 `01_raw` 到 `04_stage3/*final_i2d.fits`。Stage 3 用 Gaia/TweakReg 配準、背景匹配與 mosaic。Stage 3.5 從探測器切片的逐列殘差做 self-blur，再疊合 |
+| 檢查背景 | [graph_bg_matcher.py](telescopes/jwst/graph_bg_matcher.py) 與 `python -m telescopes.jwst compare-background` | 檢查 offset、放大器足跡和接縫。遇到延展發射時，用分半曝光和保留區塊確認改動是否可重現 |
+| 選做單波段解捲積 | `python -m telescopes.jwst deconv`、[stpsf_models.py](Toolkit/stpsf_models.py) `stamp` | 解捲積預設停用。個別波段用獨立輸出檢查 PSF 尺度、星點峰值及負環，通常在重投影前執行 |
+| Stage 5 跨波段對齊 | `python -m telescopes.jwst align` 或 `run --align` | 指定波段，預設只做 WCS 重投影。每個波段應恰好有一個 Stage 3 成品。只有驗證過共同星點時才試 `--refine` |
+| 分析與解混 | `python -m telescopes.jwst pca`、`python -m telescopes.jwst nmf`。成分已知時用 [unmix.py](Toolkit/unmix.py) | 明確記錄波段和 coverage。固定基底的 `*_excess` 是相對超額分量。跨天體需重新驗證光譜模板與尺度 |
 
-`main.py` 只會調度啟用的波段，`--filters` 可覆寫波段選擇。既有 Stage 3 成品預設整帶跳過。若確認需要接續原地後處理才用 `--resume-postprocess`。主管線的 `_run_manifests/` 記錄逐波段結果與設定，應查看每帶狀態。
+`python -m telescopes.jwst run` 只會調度啟用的波段，`--filters` 可覆寫波段選擇。既有 Stage 3 成品預設整帶跳過。若確認需要接續原地後處理才用 `--resume-postprocess`。主管線的 `_run_manifests/` 記錄逐波段結果與設定，應查看每帶狀態。
 
 預設的跨波段輸出為目標下的 `05_Aligned/`。比較新波段組合、WCS 或背景版本時，獨立入口用 `-o`，主管線搭配 `--align --alignment-output-dir`。指定路徑必須尚未存在。確認輸出中的 `alignment_manifest.json` 為 `complete`，並核對波段、輸入檔及模式。
 
@@ -25,7 +25,7 @@
 
 ```bash
 # 從儲存庫根目錄執行，輸出路徑可換成另一個尚未存在的位置
-jwst_env/bin/python -m core align "Proposal 5114" \
+jwst_env/bin/python -m telescopes.jwst align "Proposal 5114" \
   --tasks Experience/Projects/n159/tasks.json -o "$HOME/n159-alignment-check"
 ```
 

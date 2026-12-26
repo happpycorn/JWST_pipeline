@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import config  # noqa: F401  Set up CRDS before importing JWST.
-from core import pipeline12
+from telescopes.jwst import pipeline12
 
 
 class MiriDestripeTests(unittest.TestCase):

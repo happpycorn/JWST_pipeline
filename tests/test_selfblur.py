@@ -6,8 +6,8 @@ from unittest.mock import patch
 import numpy as np
 from astropy.io import fits
 
-from core import destripe_selfblur
-from core.destripe_selfblur import _process_detector
+from telescopes.jwst import destripe_selfblur
+from telescopes.jwst.destripe_selfblur import _process_detector
 
 
 class SelfBlurIdempotenceTests(unittest.TestCase):

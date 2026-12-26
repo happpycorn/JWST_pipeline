@@ -7,7 +7,7 @@ import numpy as np
 import tifffile
 from astropy.io import fits
 
-from core.selection import Selection
+from telescopes.jwst.selection import Selection
 from Toolkit import export, starfield
 from Toolkit.unmix import Model
 

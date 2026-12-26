@@ -1,6 +1,6 @@
 """IC 2163 + NGC 2207, Hubble. The bands behind the adopted wallpaper.
 
-Run with `python -m hst ic2163`. Results used later: `uv` (F336W), `blue` (F439W),
+Run with `python -m telescopes.hst ic2163`. Results used later: `uv` (F336W), `blue` (F439W),
 `matched`, `wide` and `cleaned`.
 """
 
@@ -10,15 +10,15 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 
-from hst import align, background, borders, cosmics, denoise, edges, halves, inventory
-from hst import combine as mosaic
-from hst import groups as exposures
-from hst import measure as layers
-from hst import project as drizzle
-from hst import psf as widths
-from hst import sky as constants
-from hst.folder import Folder
-from hst.grid import Grid
+from telescopes.hst import align, background, borders, cosmics, denoise, edges, halves, inventory
+from telescopes.hst import combine as mosaic
+from telescopes.hst import groups as exposures
+from telescopes.hst import measure as layers
+from telescopes.hst import project as drizzle
+from telescopes.hst import psf as widths
+from telescopes.hst import sky as constants
+from telescopes.hst.folder import Folder
+from telescopes.hst.grid import Grid
 
 FOLDER = "IC 2163 + NGC 2207"
 MANIFESTS = Path(exposures.__file__).parent / "manifests"

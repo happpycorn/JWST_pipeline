@@ -21,6 +21,6 @@ Copy the [trial template](Projects/template.md) into a project note, then link t
 For a quick history of a particular implementation, run the following from the repository root.
 
 ```bash
-git log --oneline -- core/graph_bg_matcher.py core/destripe_selfblur.py config.py
+git log --oneline -- telescopes/jwst/graph_bg_matcher.py telescopes/jwst/destripe_selfblur.py telescopes/jwst/settings.py core/graph_bg_matcher.py core/destripe_selfblur.py config.py
 git log --follow --oneline before-unify -- tools/compare_bg_stat.py   # programs from before the merge
 ```

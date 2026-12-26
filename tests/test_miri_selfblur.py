@@ -6,8 +6,8 @@ from unittest.mock import patch
 import numpy as np
 from astropy.io import fits
 
-from core import destripe_selfblur
-from core.miri_selfblur import miri_offsets
+from telescopes.jwst import destripe_selfblur
+from telescopes.jwst.miri_selfblur import miri_offsets
 
 
 class TestMiriColumns(unittest.TestCase):

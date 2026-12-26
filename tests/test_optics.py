@@ -9,9 +9,9 @@ from astropy.io import fits
 from astropy.table import Table
 
 import config  # noqa: F401  sets the CRDS paths before jwst is imported
-from core import destripe_selfblur, downloader, mosaic
-from core.optics import band_matches, select_band_files
-from core.selection import Selection
+from telescopes.jwst import destripe_selfblur, downloader, mosaic
+from telescopes.jwst.optics import band_matches, select_band_files
+from telescopes.jwst.selection import Selection
 
 
 def write(path, filt=None, pupil=None):

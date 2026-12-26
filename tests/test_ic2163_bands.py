@@ -12,7 +12,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 import config  # noqa: F401  Sets the thread counts first.
-from core import detector_sky as sky
+from telescopes.jwst import detector_sky as sky
 from Toolkit import chipsky, deconvolve, denoise, groups, matched, repair
 
 VISIT = np.repeat(np.arange(8), 6)

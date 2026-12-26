@@ -127,7 +127,7 @@ PCA 前三軸合計約 94.6% 變異。聯合盲解 5 在五種初值對齊後，
 
 輸出資料夾為 `07_unmix_v2/`。全圖看 `palette_5040.png` 或 16-bit `palette_5040.tif`。用 `comparison.png` 對照原圖、僅補洞、補洞加原始亮度細節。保留 `palette_repaired.png` 作 1680 × 740 對照。
 
-- 用 JWST 專案 `core/alignment.py` 的 `_fix_nans_and_edges` 在單波段原始網格做局部高斯插值。缺口最長邊 ≤6 像素用 σ=1 px，其餘用 σ=5 px。HST 四張依波長補 526、428、10、13 個像素。右上亮源 F1500W 的缺口為 2×3，僅補這 6 個原始像素。亮源峰值無法從插值確定。
+- 用 JWST 專案 `telescopes/jwst/alignment.py` 的 `_fix_nans_and_edges` 在單波段原始網格做局部高斯插值。缺口最長邊 ≤6 像素用 σ=1 px，其餘用 σ=5 px。HST 四張依波長補 526、428、10、13 個像素。右上亮源 F1500W 的缺口為 2×3，僅補這 6 個原始像素。亮源峰值無法從插值確定。
 - 五張同名 FITS 為顯示副本，SCI 維持各自原單位，F1500W 保留原天空背景。FOOTPRINT 是修補前有效像素，REPAIRED 記錄直接插值位置。原始權重、誤差和品質旗標留在原資料。
 - 依 v1 設定重投影，只回填原本缺值的位置。`analysis_display.fits` 與 `split5_display.fits` 保留原共同遮罩，BANDMASK 從最低位依序為 F336W、F439W、F555W、F814W、F770W、F1130W、F1500W。沿用 v1 分組正則化模板，僅重解 80 處內部缺口的 286 個像素。外圍 14,525 個無共同覆蓋像素維持無效。FR_ 仍套用原本的低訊號門檻。逐像素核對所有既有有效值及係數一致。
 - `rgb_display.fits` 是已拉伸 RGB，5040 × 2220，0.05″/px，色度仍為約 0.645″ 的五層配色。亮度使用原始解析度 F555W、F814W、F770W、F1500W，顯示權重依序 1.45、1.25、0.148、0.092，依局部亮度比例對回五層，暗部減少細節權重。實際解析度因波段貢獻而異。直接加回高頻差值的早期測試會產生亮星暗圈，已捨棄。亮星附近仍有原始星像拖長及色暈。
@@ -246,7 +246,7 @@ F1 在分析格只平滑色帶位置與彩度，位置用原值、σ4.5 和 σ10
 數值和步驟在 [ic2163.py](../../../targets/ic2163.py)、[_ic2163_bands.py](../../../targets/_ic2163_bands.py) 和 [_ic2163_hst.py](../../../targets/_ic2163_hst.py)。每一步缺的輸入會改讀目標資料夾裡已完成的成品，所以可以只重跑其中一步。
 
 ```bash
-~/HST/hst_env/bin/python -m hst ic2163            # 列出 HST 的步驟
+~/HST/hst_env/bin/python -m telescopes.hst ic2163            # 列出 HST 的步驟
 jwst_env/bin/python -m targets ic2163             # 列出 MIRI、修補、星點到桌布的步驟
 jwst_env/bin/python -m targets ic2163 picture     # 只重做第 20 版桌布，約一分鐘
 ```

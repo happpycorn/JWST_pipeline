@@ -9,7 +9,7 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from skimage.transform import SimilarityTransform
 
-from core import alignment
+from telescopes.jwst import alignment
 
 
 class AlignmentUnitTests(unittest.TestCase):

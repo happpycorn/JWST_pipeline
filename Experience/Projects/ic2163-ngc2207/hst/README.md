@@ -1,6 +1,6 @@
 # IC 2163 + NGC 2207 的 HST 紀錄
 
-[目標首頁](../README.md) · [輸入清單](../../../../hst/manifests/ic2163.csv) · [資料驗證](README.md#重跑)
+[目標首頁](../README.md) · [輸入清單](../../../../telescopes/hst/manifests/ic2163.csv) · [資料驗證](README.md#重跑)
 
 ## 2026-12-22 · 從既有 V0 開始
 
@@ -26,7 +26,7 @@ STScI HAP 單次觀測 DRZ 使用 AstroDrizzle 3.11.0、localmin、median、squa
 
 ## V1 已完成
 
-[重跑、控制試驗與跨指向測量](V1.md) 使用 HST/WFPC2/6483/06_V1_F555W/，保留 V0。另有 [8 份 HAP FLT](../../../../hst/manifests/ic2163_hap.csv)，原先 85 份檔案清單不變。
+[重跑、控制試驗與跨指向測量](V1.md) 使用 HST/WFPC2/6483/06_V1_F555W/，保留 V0。另有 [8 份 HAP FLT](../../../../telescopes/hst/manifests/ic2163_hap.csv)，原先 85 份檔案清單不變。
 
 [V2 相對背景試驗](V2.md) 用第三指向檢查第二指向的晶片接縫。
 
@@ -55,9 +55,9 @@ V12 換成桌布用的寬構圖，`v12_clean` 再清掉短曝光疊圖裡剩下�
 採用的步驟在 [_ic2163_hst.py](../../../../targets/_ic2163_hst.py)，用 HST 自己的環境執行。DrizzlePac 會綁定套件版本，所以沒有和 JWST 的環境合併。
 
 ```bash
-~/HST/hst_env/bin/python -m hst ic2163                                     # 列出步驟
-~/HST/hst_env/bin/python -m hst ic2163 check                               # 核對 85 + 8 個輸入檔
-~/HST/hst_env/bin/python -m hst ic2163 matched F439W --saved ~/HST/outputs  # 只重做一步，缺的輸入讀舊成品
+~/HST/hst_env/bin/python -m telescopes.hst ic2163                                     # 列出步驟
+~/HST/hst_env/bin/python -m telescopes.hst ic2163 check                               # 核對 85 + 8 個輸入檔
+~/HST/hst_env/bin/python -m telescopes.hst ic2163 matched F439W --saved ~/HST/outputs  # 只重做一步，缺的輸入讀舊成品
 ```
 
 重建環境：

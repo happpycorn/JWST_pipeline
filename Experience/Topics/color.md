@@ -14,11 +14,11 @@ Review band order and Siril conversion tables before projecting. Save the fitted
 | [N159 / Proposal 5114](../../targets/n159.py) | Anchor at F115W, F300M and F460M. Fit F212N, F335M and F470N excesses. Only F335M excess contributed directly to the final display mix. The other two retained background artifacts. |
 | [NGC 5134](../../targets/ngc5134.py) | Use F150W, F300M and F770W as blue, green and red anchors. Keep F2100W separate so its strong gradient cannot drive red. Run `python -m targets ngc5134 all`. |
 
-The fixed templates are `Model` values for [unmix.py](../../Toolkit/unmix.py). Blind NMF is separate (`python -m core nmf`). Check loadings before naming a layer. In [the old N159 fit](../../NOTES.md), the column labeled `H2_gas` loaded more strongly on F335M than F212N. A positive excess depends on the chosen continuum and background. Retain signed differences for interpretation.
+The fixed templates are `Model` values for [unmix.py](../../Toolkit/unmix.py). Blind NMF is separate (`python -m telescopes.jwst nmf`). Check loadings before naming a layer. In [the old N159 fit](../../NOTES.md), the column labeled `H2_gas` loaded more strongly on F335M than F212N. A positive excess depends on the chosen continuum and background. Retain signed differences for interpretation.
 
 L483 needs finite and positive values in all bands. N159 takes its scales from `cropped_starless_R_*.fits` and projects the full field with that basis and the coverage of the original `R_*.fits`. Check original coverage separately, and preserve original footprints through all [star removal](stars.md).
 
-For [PCA](../../core/pca.py), keep `pca_basis.npz` with means and standard deviations. Use `--additive` only for an additive residual projected on the same basis, so the mean is removed once. Independently stretching each score changes relative channel weights.
+For [PCA](../../telescopes/jwst/pca.py), keep `pca_basis.npz` with means and standard deviations. Use `--additive` only for an additive residual projected on the same basis, so the mean is removed once. Independently stretching each score changes relative channel weights.
 
 ## Recombine detail and color
 

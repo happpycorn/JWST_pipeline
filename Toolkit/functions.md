@@ -32,30 +32,30 @@ Look here before writing a function. If something close exists, give it a parame
 | Stars over the picture, crop, export | [finish.py](finish.py), [export.py](export.py) | |
 | C++ kernels | [native.py](native.py), [cpp](cpp/) | Compiled on first use, cached outside the repository |
 
-## JWST: `python main.py`, `python -m core`
+## JWST: `python -m telescopes.jwst`
 
 | Job | Module |
 |---|---|
-| Search MAST and write a task file | [scout.py](../core/scout.py) |
-| Which exposures belong to a band, and to a target | [optics.py](../core/optics.py), [selection.py](../core/selection.py) |
-| Download, stages 1 and 2 | [downloader.py](../core/downloader.py), [pipeline12.py](../core/pipeline12.py) |
-| Exposure levels, mosaic | [graph_bg_matcher.py](../core/graph_bg_matcher.py), [mosaic.py](../core/mosaic.py), [background_check.py](../core/background_check.py) |
-| Row and column stripes | [destripe_selfblur.py](../core/destripe_selfblur.py), [miri_selfblur.py](../core/miri_selfblur.py) |
-| Pattern fixed to the MIRI detector | [detector_sky.py](../core/detector_sky.py) |
-| Bands onto one canvas | [alignment.py](../core/alignment.py) |
-| Richardson–Lucy, PCA, blind NMF | [deconv.py](../core/deconv.py), [pca.py](../core/pca.py), [nmf.py](../core/nmf.py) |
+| Search MAST and write a task file | [scout.py](../telescopes/jwst/scout.py) |
+| Which exposures belong to a band, and to a target | [optics.py](../telescopes/jwst/optics.py), [selection.py](../telescopes/jwst/selection.py) |
+| Download, stages 1 and 2 | [downloader.py](../telescopes/jwst/downloader.py), [pipeline12.py](../telescopes/jwst/pipeline12.py) |
+| Exposure levels, mosaic | [graph_bg_matcher.py](../telescopes/jwst/graph_bg_matcher.py), [mosaic.py](../telescopes/jwst/mosaic.py), [background_check.py](../telescopes/jwst/background_check.py) |
+| Row and column stripes | [destripe_selfblur.py](../telescopes/jwst/destripe_selfblur.py), [miri_selfblur.py](../telescopes/jwst/miri_selfblur.py) |
+| Pattern fixed to the MIRI detector | [detector_sky.py](../telescopes/jwst/detector_sky.py) |
+| Bands onto one canvas | [alignment.py](../telescopes/jwst/alignment.py) |
+| Richardson–Lucy, PCA, blind NMF | [deconv.py](../telescopes/jwst/deconv.py), [pca.py](../telescopes/jwst/pca.py), [nmf.py](../telescopes/jwst/nmf.py) |
 
-## Hubble: `python -m hst`, with `~/HST/hst_env`
+## Hubble: `python -m telescopes.hst`, with `~/HST/hst_env`
 
 | Job | Module |
 |---|---|
-| Check the downloaded files | [inventory.py](../hst/inventory.py) |
-| Cosmic rays per exposure group, and in short stacks | [groups.py](../hst/groups.py), [cosmics.py](../hst/cosmics.py) |
-| Position of each group | [align.py](../hst/align.py) |
-| Drizzle single chips onto the final grid | [grid.py](../hst/grid.py), [project.py](../hst/project.py) |
-| Star widths, sky tiles, sky constants | [measure.py](../hst/measure.py), [psf.py](../hst/psf.py), [sky.py](../hst/sky.py), [background.py](../hst/background.py) |
-| Mosaic of several cameras | [combine.py](../hst/combine.py), [edges.py](../hst/edges.py), [borders.py](../hst/borders.py) |
-| Independent halves, noise, denoising | [halves.py](../hst/halves.py), [denoise.py](../hst/denoise.py) |
+| Check the downloaded files | [inventory.py](../telescopes/hst/inventory.py) |
+| Cosmic rays per exposure group, and in short stacks | [groups.py](../telescopes/hst/groups.py), [cosmics.py](../telescopes/hst/cosmics.py) |
+| Position of each group | [align.py](../telescopes/hst/align.py) |
+| Drizzle single chips onto the final grid | [grid.py](../telescopes/hst/grid.py), [project.py](../telescopes/hst/project.py) |
+| Star widths, sky tiles, sky constants | [measure.py](../telescopes/hst/measure.py), [psf.py](../telescopes/hst/psf.py), [sky.py](../telescopes/hst/sky.py), [background.py](../telescopes/hst/background.py) |
+| Mosaic of several cameras | [combine.py](../telescopes/hst/combine.py), [edges.py](../telescopes/hst/edges.py), [borders.py](../telescopes/hst/borders.py) |
+| Independent halves, noise, denoising | [halves.py](../telescopes/hst/halves.py), [denoise.py](../telescopes/hst/denoise.py) |
 
 ## How the versions were merged on 2026-12-26
 
@@ -70,7 +70,7 @@ The old code had 1,114 functions in about 28,000 lines, spread over two reposito
 | Restoration | 53A/B in Toolkit, L483 trust version | `restoration.py` |
 | Tone | N159 recipes 51B and 53D, L483 `tone` | `tone.py`. IC 2163 stays apart, because it must not lift contrast of faint grain |
 | Exposure selection | Three filters in the downloader, mosaic and self-blur | `selection.py` |
-| Defaults repeated beside `config.py` | Five differed from it | Removed. `config.py` is the only source |
+| Defaults repeated beside `config.py` | Five differed from it | Removed. `config.py` holds the shared values and `telescopes/jwst/settings.py` the JWST ones |
 
 Small helpers named `blur` or `smooth` still exist in several modules. They differ in how they treat borders, missing pixels or wide kernels, and joining them would change the finished pictures.
 
@@ -80,4 +80,4 @@ All of it is at tag `before-unify`. Read a file with `git show before-unify:scri
 
 - **Trials that lost:** skyloop, spectral mix, IC 2163 palettes 06 to 12 with their depth, junction and follow versions, N159 pictures before 54, HST versions 1 to 5 and their quality checks.
 - **Diagnostics whose result is recorded:** N159 tests 09 to 12, IC 2163 MIRI checks, HST boards and comparison pages.
-- **Launchers for one run:** `run_f115w_stage3`, `run_miri_bands`, `run_bands` (now `main.py --attempts`).
+- **Launchers for one run:** `run_f115w_stage3`, `run_miri_bands`, `run_bands` (now `run --attempts`).

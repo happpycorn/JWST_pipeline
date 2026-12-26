@@ -6,7 +6,7 @@ Start with the **linear, single-band mosaic** and the original exposure footprin
 
 ## Which pattern do you see?
 
-1. **A dark patch at a coverage edge or inside a hole.** Check the observed footprint first. Current [alignment](../../core/alignment.py) writes `FOOTPRINT` with `MASKTYPE=OBSERVED`. For older products, recover coverage from the pre-interpolation inputs. Some older aligned exports use zero for missing pixels. Inpainting and star removal can put finite values there. Keep signed science values within coverage.
+1. **A dark patch at a coverage edge or inside a hole.** Check the observed footprint first. Current [alignment](../../telescopes/jwst/alignment.py) writes `FOOTPRINT` with `MASKTYPE=OBSERVED`. For older products, recover coverage from the pre-interpolation inputs. Some older aligned exports use zero for missing pixels. Inpainting and star removal can put finite values there. Keep signed science values within coverage.
 2. **Many parallel lines.** Inspect a detector slice before projection. Rows can appear vertical on the sky. Compare row medians and the subtracted signal against the nebular profile. Start with the [L483 tests](#destriping-trials-on-l483).
 3. **A rectangle following an amplifier, detector or visit.** Trace the matching offsets to the contributing exposures. If the defect already appears before matching, check upstream processing as in [Terzan 5](#crowded-fields-and-galaxies). Otherwise compare the two sides of the seam on common sky pixels. See [N159](#relative-seam-correction-on-n159).
 4. **A smooth gradient or a suspicious narrowband excess.** Examine individual exposures and signed differences against a nearby band. Split the exposures and compare held-out areas before fitting any surface. If the gradient follows the sky across independent pointings, preserve it pending stronger evidence. A field full of emission may have no usable blank-sky reference.
@@ -15,17 +15,17 @@ Start with the **linear, single-band mosaic** and the original exposure footprin
 
 | Where | What the pipeline does | What to inspect |
 |---|---|---|
-| [Stage 1](../../core/pipeline12.py) | Requests SIRS for reference-pixel correction. The extra science-pixel row estimator is disabled by default. | Check the run settings in the manifest against [config.py](../../config.py). Older products can predate these defaults. |
-| [Stage 3](../../core/graph_bg_matcher.py) | Masks nonzero DQ, projects B onto A, estimates the mode of B − A on overlaps, then solves one additive constant per slice. The first slice sets the reference. | A disconnected graph of valid overlaps cannot determine relative levels between islands. Even a connected graph with small residuals can leave within-slice gradients. |
-| [NIRCam Stage 3.5](../../core/destripe_selfblur.py) | Joins available amplifier slices per detector, subtracts a masked Gaussian blur to estimate row residuals, then removes each row's median residual from the original. Defaults are σ = 64 px and 30 usable pixels per row. [Re-stacking](../../core/mosaic.py) includes background matching again. | This step updates both `*_tweakreg.fits` and the coadd **in place**. Preserve an untouched branch for comparisons. Check `SBLUR` and `SBSIGMA`. A mixed completion state within a detector group requires investigation. |
-| [MIRI Stage 3.5](../../core/miri_selfblur.py) | Off by default. The optional column estimator checks agreement between opposite detector ends before subtracting narrow structure. | Compare both detector axes, split exposures and sky boxes. See [MIRI columns and a sky plane](../../Toolkit/stacking.md#test-miri-columns-and-a-sky-plane). |
+| [Stage 1](../../telescopes/jwst/pipeline12.py) | Requests SIRS for reference-pixel correction. The extra science-pixel row estimator is disabled by default. | Check the run settings in the manifest against [settings.py](../../telescopes/jwst/settings.py). Older products can predate these defaults. |
+| [Stage 3](../../telescopes/jwst/graph_bg_matcher.py) | Masks nonzero DQ, projects B onto A, estimates the mode of B − A on overlaps, then solves one additive constant per slice. The first slice sets the reference. | A disconnected graph of valid overlaps cannot determine relative levels between islands. Even a connected graph with small residuals can leave within-slice gradients. |
+| [NIRCam Stage 3.5](../../telescopes/jwst/destripe_selfblur.py) | Joins available amplifier slices per detector, subtracts a masked Gaussian blur to estimate row residuals, then removes each row's median residual from the original. Defaults are σ = 64 px and 30 usable pixels per row. [Re-stacking](../../telescopes/jwst/mosaic.py) includes background matching again. | This step updates both `*_tweakreg.fits` and the coadd **in place**. Preserve an untouched branch for comparisons. Check `SBLUR` and `SBSIGMA`. A mixed completion state within a detector group requires investigation. |
+| [MIRI Stage 3.5](../../telescopes/jwst/miri_selfblur.py) | Off by default. The optional column estimator checks agreement between opposite detector ends before subtracting narrow structure. | Compare both detector axes, split exposures and sky boxes. See [MIRI columns and a sky plane](../../Toolkit/stacking.md#test-miri-columns-and-a-sky-plane). |
 
 In `04_stage3/_bg_offsets_cache_*.json`, match `input_signatures` to the actual slices. For schema v3, use `diagnostics.per_file` to find extreme offsets or weakly connected slices, then locate `worst_edges` on the sky. Check whether outliers share a visit or detector. The file signature uses name, size and modification time. Use separate working directories and distinct coadd names for algorithm comparisons so old pair, offset or projection caches cannot mask a change in settings.
 
-To compare the overlap estimators on the same pixels, run [the comparison](../../core/background_check.py) from the repository root with `STAGE3` set to a directory containing the tweakreg slices.
+To compare the overlap estimators on the same pixels, run [the comparison](../../telescopes/jwst/background_check.py) from the repository root with `STAGE3` set to a directory containing the tweakreg slices.
 
 ```bash
-jwst_env/bin/python -m core compare-background "$STAGE3" \
+jwst_env/bin/python -m telescopes.jwst compare-background "$STAGE3" \
   -o background-comparison.json --limit 48 -k 10
 ```
 
@@ -35,7 +35,7 @@ Use a fresh report path. This reads the slices and writes only a report. Compare
 
 - **NGC 6528.** The old estimator rejected all 64 background boxes on a crowded slice. [Relaxing the allowed masked fraction](https://github.com/happpycorn/JWST_pipeline/commit/e5f5c8fdff73812e2e4ef76cc16532d1d1fce4b4) addressed this failure.
 - **Terzan 5, F115W.** A bright patch traced to large offsets on `jw05502004001`, detectors B1 and B3. The raw rates were comparable to another visit. One nominally successful background fit had only **2 of 64** valid boxes. The legacy code gained a minimum valid-box fraction. A [separate row estimator test](https://github.com/happpycorn/JWST_pipeline/commit/6db354e94c0b44fa81956451e6dc9b489c3b9120) found that faint stellar wings biased the row median. On 43 slices, the extra pass raised mean over-subtracted area from 0.080% to 0.292%.
-- **Terzan 5, F277W.** On 281 overlap pairs the mode reduced the graph residual RMS from 0.0956 to 0.0725 versus the clipped median. This supports the current [overlap statistic](../../core/graph_bg_matcher.py). It says little about the best estimator for individual detector rows.
+- **Terzan 5, F277W.** On 281 overlap pairs the mode reduced the graph residual RMS from 0.0956 to 0.0725 versus the clipped median. This supports the current [overlap statistic](../../telescopes/jwst/graph_bg_matcher.py). It says little about the best estimator for individual detector rows.
 - **NGC 5134.** The 20th row percentile tried for dense star fields introduced a bias that varied with the local scatter across the galaxy. On 95 slices the median gave a normalized stripe metric of 0.31 versus 0.88 for the percentile. The [adaptive estimator](https://github.com/happpycorn/JWST_pipeline/commit/80003d52d24ed87eab2c487e28504e93a29613f4) addressed this case but missed smoothly filled rows in L483.
 
 ## Destriping trials on L483

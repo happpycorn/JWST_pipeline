@@ -2,14 +2,14 @@
 
 [Toolkit](README.md) · [Single-band stacking](stacking.md) · [Separation](separation.md) · [Stars](stars.md)
 
-Use `python -m core align` when every selected filter has exactly one `<target>/<filter>/04_stage3/*final_i2d.fits`. It reads those files directly. A separate deconvolution product does not enter this step automatically.
+Use `python -m telescopes.jwst align` when every selected filter has exactly one `<target>/<filter>/04_stage3/*final_i2d.fits`. It reads those files directly. A separate deconvolution product does not enter this step automatically.
 
 ## Make a new WCS projection
 
 The target is a folder under `ROOT_DIR`. Use a fresh output directory for every comparison. The command creates that directory and refuses to reuse it.
 
 ```bash
-jwst_env/bin/python -m core align "${TARGET:?}" --bands F115W F140M \
+jwst_env/bin/python -m telescopes.jwst align "${TARGET:?}" --bands F115W F140M \
   -o "$HOME/jwst-alignment-trial-01"
 ```
 
@@ -17,13 +17,13 @@ jwst_env/bin/python -m core align "${TARGET:?}" --bands F115W F140M \
 
 Without `-o`, output goes to `<target>/05_Aligned/`. Existing selected files can be replaced. Extra aligned filters block the run unless `--allow-stale` is given. Mixing runs can invalidate downstream glob-based input selection.
 
-[The alignment code](../core/alignment.py) computes a union canvas at the finest input pixel scale. Adding or removing a filter can change both the WCS and the shape. Check the printed memory estimate for a single float64 plane and budget for multiple working arrays.
+[The alignment code](../telescopes/jwst/alignment.py) computes a union canvas at the finest input pixel scale. Adding or removing a filter can change both the WCS and the shape. Check the printed memory estimate for a single float64 plane and budget for multiple working arrays.
 
 ## Decide whether to refine
 
 Start with WCS reprojection. Inspect centroids of shared, unsaturated stars at the center and corners. Bright knots in different filters can be physically distinct. If you find a coherent residual offset, repeat in a new directory with `--refine --reference F140M` for a selected reference filter. Omitting `--reference` uses the first selected filter.
 
-Refinement checks maximum displacement across the canvas, rotation, scale and match RMS against [the configured limits](../config.py). The defaults are 3 px, 0.10°, 0.002 fractional scale change and 1 px RMS. A rejected match falls back to the WCS projection. Preserve the log to see which transforms were accepted. `ALNREFIN` records whether refinement was enabled.
+Refinement checks maximum displacement across the canvas, rotation, scale and match RMS against [the configured limits](../telescopes/jwst/settings.py). The defaults are 3 px, 0.10°, 0.002 fractional scale change and 1 px RMS. A rejected match falls back to the WCS projection. Preserve the log to see which transforms were accepted. `ALNREFIN` records whether refinement was enabled.
 
 ## Verify before handing off
 

@@ -6,18 +6,18 @@ Choose the input first. A single Stage 3 image with usable stars supports an emp
 
 ## One band with stars
 
-The standalone command `python -m core deconv` uses tiled Richardson–Lucy. The main pipeline leaves restoration off by default. Set `IMAGE` to one linear 2D FITS with image data in HDU 0 or 1. From the repository root, compare two iteration counts with the same PSF.
+The standalone command `python -m telescopes.jwst deconv` uses tiled Richardson–Lucy. The main pipeline leaves restoration off by default. Set `IMAGE` to one linear 2D FITS with image data in HDU 0 or 1. From the repository root, compare two iteration counts with the same PSF.
 
 ```bash
 trial=$(mktemp -d) || exit 1
 printf 'Results in %s\n' "$trial"
-jwst_env/bin/python -m core deconv "${IMAGE:?Set IMAGE to a Stage 3 FITS}" \
+jwst_env/bin/python -m telescopes.jwst deconv "${IMAGE:?Set IMAGE to a Stage 3 FITS}" \
   -n 5 -o "$trial/first" &&
-jwst_env/bin/python -m core deconv "$IMAGE" \
+jwst_env/bin/python -m telescopes.jwst deconv "$IMAGE" \
   --psf "$trial/first/psf_used.fits" -n 15 -o "$trial/second"
 ```
 
-Run trials sequentially. [The implementation](../../core/deconv.py) shares a scratch file named `deconv.dat` under `PCA_TMP_DIR`. Reusing an output directory overwrites `psf_used.fits`, `deconv_report.png` and matching `*_deconv.fits`. The standalone default is `07_Deconv/` beside the input. Keep the original masks and extensions separately. The code restores nonfinite pixels as NaN, but the output writes a single image HDU.
+Run trials sequentially. [The implementation](../../telescopes/jwst/deconv.py) shares a scratch file named `deconv.dat` under `PCA_TMP_DIR`. Reusing an output directory overwrites `psf_used.fits`, `deconv_report.png` and matching `*_deconv.fits`. The standalone default is `07_Deconv/` beside the input. Keep the original masks and extensions separately. The code restores nonfinite pixels as NaN, but the output writes a single image HDU.
 
 | Symptom | Check before increasing iterations |
 | --- | --- |

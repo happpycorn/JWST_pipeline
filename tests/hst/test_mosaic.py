@@ -2,11 +2,11 @@ import unittest
 
 import numpy as np
 
-from hst.align import solve
-from hst.combine import match, rim_profile
-from hst.grid import compose
-from hst.psf import X, Y, adjust, calibrate, fit
 from targets import _ic2163_hst as target
+from telescopes.hst.align import solve
+from telescopes.hst.combine import match, rim_profile
+from telescopes.hst.grid import compose
+from telescopes.hst.psf import X, Y, adjust, calibrate, fit
 
 
 class GridTest(unittest.TestCase):

@@ -37,8 +37,8 @@ Hubble runs in a third environment, [requirements-hst.txt](requirements-hst.txt)
 
 ## Before processing observations
 
-1. Check data, CRDS and scratch paths in [config.py](config.py), and exposure rules of the target in `targets/` ([format](core/selection.py)). The checkout has local WSL defaults. Follow [ingest](Toolkit/ingest.md) to generate and review a separate task file. Scout enables all rows. Explicit filters can override disabled rows.
-2. [main.py](main.py) skips existing final mosaics. Deconvolution and cross-band alignment are off by default. `--resume-postprocess` can modify existing slices in place. Check the per-band results in `_run_manifests/` and preserve the task file and `alignment_manifest.json`.
+1. Check the data paths in [config.py](config.py), CRDS and scratch paths in [settings.py](telescopes/jwst/settings.py), and exposure rules of the target in `targets/` ([format](telescopes/jwst/selection.py)). The checkout has local WSL defaults. Follow [ingest](Toolkit/ingest.md) to generate and review a separate task file. Scout enables all rows. Explicit filters can override disabled rows.
+2. `python -m telescopes.jwst run` skips existing final mosaics. Deconvolution and cross-band alignment are off by default. `--resume-postprocess` can modify existing slices in place. Check the per-band results in `_run_manifests/` and preserve the task file and `alignment_manifest.json`.
 3. Inspect both detector-row residuals and tile offsets. A consistent [background fit](Experience/Topics/background.md) can still remove real emission in a crowded field. Keep pre-repair coverage, signed working layers and independent exposure checks. Use calibrated exposures with uncertainties for photometry and line measurements.
 
 ## Repository and data
@@ -48,10 +48,10 @@ Hubble runs in a third environment, [requirements-hst.txt](requirements-hst.txt)
 | Folder | Holds | Run |
 |---|---|---|
 | [Toolkit](Toolkit/) | Operations for any telescope: common grid, PSF, stars, separation, restoration, tone, color, export | `python -m Toolkit --help` |
-| [core](core/) | JWST download, calibration, stacking and alignment | `python main.py`, `python -m core --help` |
-| [hst](hst/) | Hubble cosmic rays, registration, drizzle, sky and mosaics | `~/HST/hst_env/bin/python -m hst ic2163` |
+| [telescopes/jwst](telescopes/jwst/) | JWST download, calibration, stacking and alignment | `python -m telescopes.jwst run`, `python -m telescopes.jwst --help` |
+| [telescopes/hst](telescopes/hst/) | Hubble cosmic rays, registration, drizzle, sky and mosaics | `~/HST/hst_env/bin/python -m telescopes.hst ic2163` |
 | [targets](targets/) | Values and step list of each finished picture | `python -m targets` |
 
-A new telescope needs its own download and calibration package. Everything after the calibrated mosaic is shared. The programs from before the merge are at tag `before-unify`.
+A new telescope gets its own folder under `telescopes/` for download and calibration. Everything after the calibrated mosaic is shared. The programs from before the merge are at tag `before-unify`.
 
 Git stores code, documentation, tests and selected small reports. Observations, local task selections, CRDS/STPSF data, work layers, finished images and some project recipes live outside Git. See the [project inventory](Experience/Projects/README.md) before attempting a replay.

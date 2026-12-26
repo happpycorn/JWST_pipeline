@@ -1,11 +1,11 @@
-import unittest
 import json
 import tempfile
+import unittest
 from pathlib import Path
 
 import numpy as np
 
-from core.graph_bg_matcher import (
+from telescopes.jwst.graph_bg_matcher import (
     _input_signatures,
     _load_offsets_cache,
     _save_offsets_cache,
