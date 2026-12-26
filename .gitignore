@@ -2,6 +2,7 @@ __pycache__/
 .pytest_cache/
 .claude/
 jwst_env/*
+hst_env/*
 
 pipeline_tasks.json
 # 專案根目錄下的暫時日誌 (例如 pause_watcher.log)

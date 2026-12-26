@@ -16,7 +16,7 @@ from pathlib import Path
 #
 # ⚠️ 目標資料夾直接放在這層 (跟 CRDS_cache、stpsf_data 並列)，不要再多包一層
 # 容器目錄。
-ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
+ROOT_DIR = Path("/mnt/c/Users/happp/Documents/Astronomy")
 
 # 做完的目標搬到這裡，規則寫在這個資料夾的 00_LAYOUT.md：先目標，再資料來源。
 ARCHIVE_DIR = Path("/mnt/d/Astronomy")

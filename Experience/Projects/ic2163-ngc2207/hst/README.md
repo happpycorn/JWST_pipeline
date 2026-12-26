@@ -55,15 +55,15 @@ V12 換成桌布用的寬構圖，`v12_clean` 再清掉短曝光疊圖裡剩下�
 採用的步驟在 [_ic2163_hst.py](../../../../targets/_ic2163_hst.py)，用 HST 自己的環境執行。DrizzlePac 會綁定套件版本，所以沒有和 JWST 的環境合併。
 
 ```bash
-~/HST/hst_env/bin/python -m telescopes.hst ic2163                                     # 列出步驟
-~/HST/hst_env/bin/python -m telescopes.hst ic2163 check                               # 核對 85 + 8 個輸入檔
-~/HST/hst_env/bin/python -m telescopes.hst ic2163 matched F439W --saved ~/HST/outputs  # 只重做一步，缺的輸入讀舊成品
+hst_env/bin/python -m telescopes.hst ic2163                                     # 列出步驟
+hst_env/bin/python -m telescopes.hst ic2163 check                               # 核對 85 + 8 個輸入檔
+hst_env/bin/python -m telescopes.hst ic2163 matched F439W --saved ~/HST/outputs  # 只重做一步，缺的輸入讀舊成品
 ```
 
 重建環境：
 
 ```bash
-cd ~/HST && uv venv --python 3.12.13 hst_env && uv pip sync --python hst_env/bin/python ~/JWST/requirements-hst.txt
+uv venv --python 3.12.13 hst_env && uv pip sync --python hst_env/bin/python requirements-hst.txt
 ```
 
 V1 到 V5 的試驗、品質檢查和比較頁沒有搬進新程式。原檔在 `~/HST` 的 git 標籤 `before-unify`，數字保留在本頁連到的各版紀錄。

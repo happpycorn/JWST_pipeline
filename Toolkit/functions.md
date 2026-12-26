@@ -45,7 +45,7 @@ Look here before writing a function. If something close exists, give it a parame
 | Bands onto one canvas | [alignment.py](../telescopes/jwst/alignment.py) |
 | Richardson–Lucy, PCA, blind NMF | [deconv.py](../telescopes/jwst/deconv.py), [pca.py](../telescopes/jwst/pca.py), [nmf.py](../telescopes/jwst/nmf.py) |
 
-## Hubble: `python -m telescopes.hst`, with `~/HST/hst_env`
+## Hubble: `python -m telescopes.hst`, with `hst_env`
 
 | Job | Module |
 |---|---|
