@@ -6,24 +6,25 @@ WCS 上。輸出是前 N 個主成分，各自一張 FITS，外加一張 RGB 預
 
 ⚠️ 關於「哪些像素算有效」
 --------------------------------------------------------------------------
-05_Aligned 的成品裡沒有任何 NaN：core/alignment.py 的 _fix_nans_and_edges 把
-足跡外的像素設成 0.0、又用 np.nan_to_num 把剩下的 NaN 也變成 0.0。也就是說
-「沒有觀測到」跟「觀測到通量為零」在檔案裡長得一模一樣。
+05_Aligned 的成品在足跡外保留 NaN，並附一張 FOOTPRINT extension
+(config.ALIGNMENT_PRESERVE_NAN)，足跡內的小缺口則已經內插補好。所以 NaN 就是
+「沒有觀測到」。
 
-MIRI 的視野比畫布小，那幾張邊緣有大片 0.0 並不是真的量到零。如果直接餵給
-PCA，那些 0.0 會被當成真實測量值，在無覆蓋區產生假的跨波段相關性。
+值剛好是 0.0 的像素也當成無資料。ALIGNMENT_PRESERVE_NAN 關掉時足跡外會寫成
+0.0，Siril 裁切或轉檔後的影像也常把缺值寫成 0.0。這個判斷是安全的：實測
+aligned 成品裡最小的非零絕對值是 1.26e-4，真實的浮點測量值不會剛好落在 0.0。
 
-所以這裡把 `== 0.0` 還原成「無資料」。這個判斷是安全的：實測 aligned 成品裡
-最小的非零絕對值是 1.26e-4，真實的浮點測量值不會剛好落在 0.0 上。
+視野較小的波段 (例如 MIRI) 邊緣有大片無資料。如果當成真實測量值餵給 PCA，會在
+無覆蓋區產生假的跨波段相關性。
 
-只有「15 個波段全部都有覆蓋」的像素才會進入 PCA (取交集)，其餘位置在輸出裡
-寫成 NaN —— 這次是真的 NaN，不再用 0.0 假裝。
+只有「每個波段都有覆蓋」的像素才會進入 PCA (取交集)，其餘位置在輸出裡
+寫成 NaN。
 
 演算法
 --------------------------------------------------------------------------
-記憶體裝不下 15 × 242 Mpix，所以分兩趟、每趟逐橫帶掃過畫布：
+記憶體裝不下所有波段的完整畫布 (15 × 242 Mpix)，所以分兩趟、每趟逐橫帶掃過畫布：
 
-  第一趟：累加有效像素數、各波段總和、以及 15×15 的交叉乘積矩陣，
+  第一趟：累加有效像素數、各波段總和、以及波段對波段的交叉乘積矩陣，
           據此算出平均、標準差與「相關係數矩陣」。
   第二趟：把每個橫帶標準化後投影到前 N 個特徵向量上，逐塊寫進 memmap。
 
@@ -31,8 +32,8 @@ PCA，那些 0.0 會被當成真實測量值，在無覆蓋區產生假的跨波
 幾個數量級，不先標準化的話第一主成分會完全由最亮的那個波段主導，變成只是那
 個波段的複製品。
 """
+
 import glob
-import os
 import re
 import time
 import warnings
@@ -41,12 +42,7 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 
-try:
-    from config import ROOT_DIR, PCA_TMP_DIR, PCA_CHUNK_ROWS
-except ImportError:  # 允許在沒有 config 的環境下被 import
-    ROOT_DIR = Path(".")
-    PCA_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "pca"
-    PCA_CHUNK_ROWS = 100
+from config import PCA_CHUNK_ROWS, PCA_TMP_DIR, ROOT_DIR
 
 NO_DATA = 0.0
 BASIS_NAME = "pca_basis.npz"
@@ -57,7 +53,7 @@ def _band_name(path) -> str:
     stem = Path(path).stem
     for prefix in ("aligned_", "cropped_", "crop_"):
         if stem.startswith(prefix):
-            return stem[len(prefix):]
+            return stem[len(prefix) :]
     return stem
 
 
@@ -97,8 +93,7 @@ def _resolve_band_names(files, in_dir: Path):
     for f in files:
         # 只認 Siril 那種 ..._R_00001 的結尾，免得 aligned_F115W 的「115」被誤當序號。
         m = re.search(r"R_(\d+)$", Path(f).stem)
-        names.append(mapping.get(int(m.group(1))) if (m and mapping) else None
-                     or _band_name(f))
+        names.append(mapping.get(int(m.group(1))) if (m and mapping) else None or _band_name(f))
     if path:
         print(f"🔗 波段名稱由 {path.name} 還原")
     return names
@@ -117,9 +112,8 @@ def _read_block(hduls, y0: int, y1: int) -> np.ndarray:
 def _valid_mask(block: np.ndarray) -> np.ndarray:
     """只有「每個波段在此都有真實觀測」的像素才算有效。
 
-    NaN 與 0.0 都視為無資料。0.0 是因為 05_Aligned 的成品被 _fix_nans_and_edges
-    把無覆蓋區填成 0.0 (見檔案開頭說明)；NaN 則是給裁切過、或由其他工具輸出、
-    仍保留正規缺值標記的輸入用的。兩種都擋掉，這個函式才不必在意輸入的來源。
+    NaN 與 0.0 都視為無資料，理由見檔案開頭。兩種都擋掉，這個函式才不必在意輸入
+    的來源。
     """
     return np.all(np.isfinite(block) & (block != NO_DATA), axis=0)
 
@@ -138,14 +132,14 @@ def _first_pass(hduls, shape, chunk_rows: int, mask_hduls=None):
         valid = _valid_mask(_read_block(mask_hduls, y0, y1) if mask_hduls else block)
         if not valid.any():
             continue
-        x = block[:, valid]              # (n_bands, n_valid_in_chunk)
+        x = block[:, valid]  # (n_bands, n_valid_in_chunk)
         n_valid += x.shape[1]
         total += x.sum(axis=1)
         cross += x @ x.T
         print(f"    [PCA 第一趟] {y1}/{n_rows} 列，累計有效像素 {n_valid:,}", flush=True)
 
     if n_valid == 0:
-        raise ValueError("15 個波段沒有任何共同覆蓋的像素，無法做 PCA。")
+        raise ValueError("這些波段沒有任何共同覆蓋的像素，無法做 PCA。")
 
     mean = total / n_valid
     cov = cross / n_valid - np.outer(mean, mean)
@@ -156,7 +150,7 @@ def _first_pass(hduls, shape, chunk_rows: int, mask_hduls=None):
 
 def _solve(corr: np.ndarray):
     """對相關係數矩陣做特徵分解，回傳由大到小排序的特徵值與特徵向量。"""
-    eigvals, eigvecs = np.linalg.eigh(corr)          # eigh：對稱矩陣，保證實數解
+    eigvals, eigvecs = np.linalg.eigh(corr)  # eigh：對稱矩陣，保證實數解
     order = np.argsort(eigvals)[::-1]
     eigvals, eigvecs = eigvals[order], eigvecs[:, order]
 
@@ -168,8 +162,18 @@ def _solve(corr: np.ndarray):
     return eigvals, eigvecs
 
 
-def _second_pass(hduls, shape, chunk_rows, mean, std, eigvecs, n_components, tmp_dir,
-                 mask_hduls=None, center: bool = True):
+def _second_pass(
+    hduls,
+    shape,
+    chunk_rows,
+    mean,
+    std,
+    eigvecs,
+    n_components,
+    tmp_dir,
+    mask_hduls=None,
+    center: bool = True,
+):
     """
     把每個橫帶標準化後投影到前 n_components 個主成分，寫進 memmap。
 
@@ -183,7 +187,7 @@ def _second_pass(hduls, shape, chunk_rows, mean, std, eigvecs, n_components, tmp
     回原圖。所以投影可加圖層時只除以 std、不減 mean。
     """
     n_rows, n_cols = shape
-    w = eigvecs[:, :n_components]                    # (n_bands, k)
+    w = eigvecs[:, :n_components]  # (n_bands, k)
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
     outputs = [
@@ -196,12 +200,12 @@ def _second_pass(hduls, shape, chunk_rows, mean, std, eigvecs, n_components, tmp
         valid = _valid_mask(_read_block(mask_hduls, y0, y1) if mask_hduls else block)
 
         for out in outputs:
-            out[y0:y1, :] = np.nan               # 沒覆蓋的地方就是 NaN，不是 0
+            out[y0:y1, :] = np.nan  # 沒覆蓋的地方就是 NaN，不是 0
 
         if valid.any():
             x = block[:, valid]
             z = ((x - mean[:, None]) if center else x) / std[:, None]
-            scores = w.T @ z                     # (k, n_valid_in_chunk)
+            scores = w.T @ z  # (k, n_valid_in_chunk)
             for k, out in enumerate(outputs):
                 plane = out[y0:y1, :]
                 plane[valid] = scores[k].astype(np.float32)
@@ -216,6 +220,7 @@ def _second_pass(hduls, shape, chunk_rows, mean, std, eigvecs, n_components, tmp
 def _save_preview(outputs, out_dir: Path, stride: int = 8):
     """把前三個主成分縮圖後映射成 RGB 預覽。圖內文字一律英文。"""
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
@@ -273,41 +278,37 @@ def _normalize_plane(plane: np.ndarray, mode: str, pct: float, target=(0.0, 1.0)
     return out, lo, hi
 
 
-def _save_component_panels(outputs, eigvals, out_dir: Path, stride: int = 8):
-    """把每個主成分各自畫成一張灰階圖排成格狀。
+def save_panels(outputs, titles, path: Path, stride: int, ncols: int, size: tuple, high: float):
+    """把每個成分各自畫成一張灰階圖排成格狀。
 
-    RGB 合成只塞得下三個成分，而且三個通道會互相混色；要判斷 PC4 以後到底抓到
+    RGB 合成只塞得下三個成分，而且三個通道會互相混色；要判斷後面的成分到底抓到
     什麼結構，還是得一個一個單獨看。
     """
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     # NaN 在灰階圖上預設會留白，看起來跟「很亮」難以分辨。改成明確的藍色，
     # 讓遮罩區一眼就知道是沒有資料，而不是訊號強。
     cmap = matplotlib.colormaps["gray"].with_extremes(bad="#1f3b63")
-
-    ratio = eigvals / eigvals.sum()
     n = len(outputs)
-    ncols = min(3, n)
+    ncols = min(ncols, n)
     nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 4.2 * nrows))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(size[0] * ncols, size[1] * nrows))
     axes = np.atleast_1d(axes).ravel()
-
     for k, ax in enumerate(axes):
         if k >= n:
             ax.axis("off")
             continue
         plane = np.asarray(outputs[k][::stride, ::stride], dtype=np.float32)
         finite = np.isfinite(plane)
-        lo, hi = (np.percentile(plane[finite], [1.0, 99.0]) if finite.any() else (0.0, 1.0))
-        ax.imshow(plane, origin="lower", cmap=cmap, vmin=lo, vmax=hi)
-        ax.set_title(f"PC{k + 1}  ({ratio[k] * 100:.1f}% var)")
+        lo, hi = np.percentile(plane[finite], [1.0, high]) if finite.any() else (0.0, 1.0)
+        ax.imshow(plane, origin="lower", cmap=cmap, vmin=lo, vmax=max(hi, lo + 1e-12))
+        ax.set_title(titles[k])
         ax.set_xticks([])
         ax.set_yticks([])
-
     fig.tight_layout()
-    path = out_dir / "pca_components.png"
     fig.savefig(path, dpi=110)
     plt.close(fig)
     return path
@@ -316,11 +317,12 @@ def _save_component_panels(outputs, eigvals, out_dir: Path, stride: int = 8):
 def _save_loadings(eigvals, eigvecs, band_names, n_components, out_dir: Path):
     """畫出各波段在前幾個主成分上的載荷，這是解讀主成分物理意義的依據。"""
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     ratio = eigvals / eigvals.sum()
-    ncols = min(3, n_components)                 # 超過 3 個就換行，免得圖被拉得過寬
+    ncols = min(3, n_components)  # 超過 3 個就換行，免得圖被拉得過寬
     nrows = int(np.ceil(n_components / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.5 * ncols, 5 * nrows), sharey=True)
     axes = np.atleast_1d(axes).ravel()
@@ -342,11 +344,24 @@ def _save_loadings(eigvals, eigvecs, band_names, n_components, out_dir: Path):
     return path
 
 
-def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: int = 8,
-            input_dir=None, pattern: str = "*.fits", out_dir=None,
-            normalize: str = "none", norm_pct: float = 0.1, nan_fill=None,
-            bands=None, exclude=None, mask_pattern: str = None, out_range=(0.0, 1.0),
-            project_with=None, center: bool = True):
+def run_pca(
+    target: str,
+    n_components: int = 3,
+    chunk_rows: int = None,
+    stride: int = 8,
+    input_dir=None,
+    pattern: str = "*.fits",
+    out_dir=None,
+    normalize: str = "none",
+    norm_pct: float = 0.1,
+    nan_fill=None,
+    bands=None,
+    exclude=None,
+    mask_pattern: str = None,
+    out_range=(0.0, 1.0),
+    project_with=None,
+    center: bool = True,
+):
     """
     input_dir 可以是絕對路徑，或相對於 target 目錄的名稱 (例如 "05_Aligned")。
     留空則預設用 05_Aligned 的對齊成品。輸出目錄留空則用 target/06_PCA。
@@ -388,8 +403,11 @@ def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: 
 
     # 篩選用「還原後的波段名」而不是檔名，這樣不必去記 Siril 的 R_000NN 流水號。
     if bands or exclude:
-        keep = [i for i, n in enumerate(band_names)
-                if (not bands or n in bands) and n not in (exclude or [])]
+        keep = [
+            i
+            for i, n in enumerate(band_names)
+            if (not bands or n in bands) and n not in (exclude or [])
+        ]
         dropped = [n for i, n in enumerate(band_names) if i not in set(keep)]
         if not keep:
             raise ValueError(f"篩選後沒有剩下任何波段。可用的是：{', '.join(band_names)}")
@@ -427,8 +445,10 @@ def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: 
             raise ValueError(f"各波段的畫布尺寸不一致：{shapes}")
         shape = shapes.pop()
         n_rows, n_cols = shape
-        print(f"📏 畫布 {n_cols} x {n_rows}（{n_rows * n_cols / 1e6:.0f} Mpix），"
-              f"每次處理 {chunk_rows} 列")
+        print(
+            f"📏 畫布 {n_cols} x {n_rows}（{n_rows * n_cols / 1e6:.0f} Mpix），"
+            f"每次處理 {chunk_rows} 列"
+        )
 
         t0 = time.perf_counter()
         if project_with:
@@ -442,15 +462,19 @@ def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: 
             basis = np.load(bpath, allow_pickle=False)
             saved = [str(b) for b in basis["bands"]]
             if saved != band_names:
-                raise ValueError("基底的波段與這次的輸入不一致。\n"
-                                 f"  基底: {', '.join(saved)}\n"
-                                 f"  輸入: {', '.join(band_names)}")
+                raise ValueError(
+                    "基底的波段與這次的輸入不一致。\n"
+                    f"  基底: {', '.join(saved)}\n"
+                    f"  輸入: {', '.join(band_names)}"
+                )
             mean, std = basis["mean"], basis["std"]
             eigvals, eigvecs = basis["eigvals"], basis["eigvecs"]
             n_valid = int(basis["n_valid"])
             frac = n_valid / (n_rows * n_cols)
             print(f"♻️  沿用既有基底: {bpath}")
-            print(f"    {'置中 (完整影像)' if center else '不置中 (可加圖層，可與主基底的分數相加)'}")
+            print(
+                f"    {'置中 (完整影像)' if center else '不置中 (可加圖層，可與主基底的分數相加)'}"
+            )
         else:
             print("\n🔍 第一趟：統計有效像素與相關係數矩陣...")
             n_valid, mean, std, corr = _first_pass(hduls, shape, chunk_rows, mask_hduls or None)
@@ -461,18 +485,36 @@ def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: 
         ratio = eigvals / eigvals.sum()
         print("\n📊 各主成分解釋的變異比例：")
         for k in range(min(len(eigvals), 6)):
-            print(f"    PC{k + 1}: {ratio[k] * 100:6.2f}%  (累計 {ratio[:k + 1].sum() * 100:6.2f}%)")
+            print(
+                f"    PC{k + 1}: {ratio[k] * 100:6.2f}%  (累計 {ratio[: k + 1].sum() * 100:6.2f}%)"
+            )
 
         print(f"\n🎨 第二趟：投影到前 {n_components} 個主成分...")
-        outputs = _second_pass(hduls, shape, chunk_rows, mean, std,
-                               eigvecs, n_components, Path(PCA_TMP_DIR), mask_hduls or None,
-                               center=center)
+        outputs = _second_pass(
+            hduls,
+            shape,
+            chunk_rows,
+            mean,
+            std,
+            eigvecs,
+            n_components,
+            Path(PCA_TMP_DIR),
+            mask_hduls or None,
+            center=center,
+        )
 
         if not project_with:
             # 把基底存成 .npz，之後投影可加圖層 (星點) 時可以原封不動沿用。
             # header 裡的 PCAL## 只有載荷，缺 mean 與 std，重建不出同一組投影。
-            np.savez(out_dir / BASIS_NAME, mean=mean, std=std, eigvals=eigvals,
-                     eigvecs=eigvecs, bands=np.array(band_names), n_valid=n_valid)
+            np.savez(
+                out_dir / BASIS_NAME,
+                mean=mean,
+                std=std,
+                eigvals=eigvals,
+                eigvecs=eigvecs,
+                bands=np.array(band_names),
+                n_valid=n_valid,
+            )
             print(f"    🧬 {BASIS_NAME}")
 
         header = fits.getheader(files[0])
@@ -500,13 +542,18 @@ def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: 
 
             path = out_dir / f"pca_pc{k + 1}.fits"
             fits.writeto(path, plane.astype(np.float32, copy=False), hdr, overwrite=True)
-            note = "" if normalize == "none" else f"  [{normalize} → {out_range[0]}..{out_range[1]}]"
+            note = (
+                "" if normalize == "none" else f"  [{normalize} → {out_range[0]}..{out_range[1]}]"
+            )
             print(f"    💾 {path.name}{note}")
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             preview = _save_preview(outputs, out_dir, stride)
-            panels = _save_component_panels(outputs, eigvals, out_dir, stride)
+            share = eigvals / eigvals.sum() * 100
+            titles = [f"PC{k + 1}  ({v:.1f}% var)" for k, v in enumerate(share)]
+            path = out_dir / "pca_components.png"
+            panels = save_panels(outputs, titles, path, stride, 3, (5.2, 4.2), 99.0)
             loadings = _save_loadings(eigvals, eigvecs, band_names, n_components, out_dir)
         print(f"    🖼️  {preview.name} / {panels.name} / {loadings.name}")
 
@@ -518,11 +565,17 @@ def run_pca(target: str, n_components: int = 3, chunk_rows: int = None, stride: 
             f.write(f"pixels used (all bands covered): {n_valid} ({frac * 100:.2f}% of canvas)\n\n")
             f.write("explained variance\n")
             for k in range(len(eigvals)):
-                f.write(f"  PC{k + 1:<3d} {ratio[k] * 100:7.3f}%   cumulative {ratio[:k + 1].sum() * 100:7.3f}%\n")
+                f.write(
+                    f"  PC{k + 1:<3d} {ratio[k] * 100:7.3f}%   cumulative {ratio[: k + 1].sum() * 100:7.3f}%\n"
+                )
             f.write("\nloadings (rows = bands, columns = PC1..PCn)\n")
             f.write(f"{'band':<14}" + "".join(f"PC{k + 1:<9d}" for k in range(n_components)) + "\n")
             for i, name in enumerate(band_names):
-                f.write(f"{name:<14}" + "".join(f"{eigvecs[i, k]:<11.4f}" for k in range(n_components)) + "\n")
+                f.write(
+                    f"{name:<14}"
+                    + "".join(f"{eigvecs[i, k]:<11.4f}" for k in range(n_components))
+                    + "\n"
+                )
         print(f"    📄 {report.name}")
 
         print(f"\n🎉 PCA 完成，耗時 {(time.perf_counter() - t0) / 60:.1f} 分")

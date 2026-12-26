@@ -1,30 +1,25 @@
-import os
-import json
 import hashlib
+import json
+import os
 import warnings
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+
 import numpy as np
-from tqdm import tqdm
-from astropy.io import fits
+from jwst import datamodels
+from reproject import reproject_interp
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import lsqr
-from reproject import reproject_interp
-from jwst import datamodels
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from tqdm import tqdm
 
-try:
-    from config import (
-        PIPELINE_MAX_WORKERS, BG_MATCH_K_NEIGHBORS,
-        BG_MATCH_STAT_NCLIP, BG_MATCH_STAT_LSIGMA,
-        BG_MATCH_STAT_USIGMA, BG_MATCH_STAT_BINWIDTH,
-    )
-except ImportError:
-    PIPELINE_MAX_WORKERS = 3
-    BG_MATCH_K_NEIGHBORS = 20
-    BG_MATCH_STAT_NCLIP = 5
-    BG_MATCH_STAT_LSIGMA = 4.0
-    BG_MATCH_STAT_USIGMA = 4.0
-    BG_MATCH_STAT_BINWIDTH = 0.1
+from config import (
+    BG_MATCH_K_NEIGHBORS,
+    BG_MATCH_STAT_BINWIDTH,
+    BG_MATCH_STAT_LSIGMA,
+    BG_MATCH_STAT_NCLIP,
+    BG_MATCH_STAT_USIGMA,
+    PIPELINE_MAX_WORKERS,
+)
 
 # 模組層級全域變數：在 Linux 的 fork 模式下，ProcessPoolExecutor 產生 worker
 # process 時會直接複製 (copy-on-write) 目前的記憶體狀態，讓 worker 免費拿到
@@ -32,16 +27,18 @@ except ImportError:
 # (那樣記憶體會在短時間內被乘上好幾倍，這台機器只有 11GB RAM 撐不住)。
 _shared_slices = None
 
+
 def _get_footprint(wcs_obj, shape):
     """計算 WCS 的邊界天空座標（相容 GWCS 與傳統 WCS）"""
     ny, nx = shape
-    if hasattr(wcs_obj, 'calc_footprint'):
+    if hasattr(wcs_obj, "calc_footprint"):
         return wcs_obj.calc_footprint(axes=shape)
-    
+
     corners_x = [0, nx - 1, nx - 1, 0]
     corners_y = [0, 0, ny - 1, ny - 1]
     ra, dec = wcs_obj(corners_x, corners_y)
     return np.column_stack((ra, dec))
+
 
 def _bbox_overlap_area(footprint_A, footprint_B):
     """
@@ -62,6 +59,7 @@ def _bbox_overlap_area(footprint_A, footprint_B):
 
 class _UnionFind:
     """輕量 Union-Find，只用來檢查/修補配對圖的連通性"""
+
     def __init__(self, n):
         self.parent = list(range(n))
 
@@ -136,7 +134,7 @@ def _robust_mode(arr, nclip=None, lsig=None, usig=None, binwidth=None):
     C 實作一致：clip 只用來決定 bin 寬度，直方圖統計仍吃全部像素)，取峰值
     bin 後用左右鄰居的高度差做拋物線內插，得到次 bin 解析度的眾數估計。
 
-    跟原本的 median/3σ/3輪 相比：在 F277W 上實測比較過 (compare_bg_stat.py)，
+    跟原本的 median/3σ/3輪 相比：在 F277W 上實測比較過 (`python -m core compare-background`)，
     重疊區只要混進一點瀰漫星光/星團光暈，median 就會被拖著偏移，mode
     (直方圖峰值) 咬住真正的天空底噪比較準——281 組真實重疊配對裡最小平方
     解出後的自洽殘差從 0.0956 降到 0.0725 (低 24%)。
@@ -186,20 +184,19 @@ def _calc_overlap_diff(slice_A, slice_B):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         array_B_projected, _ = reproject_interp(
-            (slice_B['data'], slice_B['wcs']),
-            slice_A['wcs'],
-            shape_out=slice_A['data'].shape
+            (slice_B["data"], slice_B["wcs"]), slice_A["wcs"], shape_out=slice_A["data"].shape
         )
 
-    overlap_mask = ~np.isnan(slice_A['data']) & ~np.isnan(array_B_projected)
+    overlap_mask = ~np.isnan(slice_A["data"]) & ~np.isnan(array_B_projected)
     if np.sum(overlap_mask) < 100:
         return None
 
     # 提取重疊區的兩者差值
-    diff_arr = array_B_projected[overlap_mask] - slice_A['data'][overlap_mask]
+    diff_arr = array_B_projected[overlap_mask] - slice_A["data"][overlap_mask]
 
     # 用仿官方 skymatch 的 mode 統計量取代 median，理由見 _robust_mode 的說明
     return _robust_mode(diff_arr)
+
 
 def _offsets_cache_path_for(tweakreg_files: list):
     """
@@ -222,16 +219,18 @@ def _input_signatures(paths):
     for value in sorted(paths, key=lambda p: os.path.basename(p)):
         path = Path(value)
         stat = path.stat()
-        signatures.append({
-            'file': path.name,
-            'size': stat.st_size,
-            'mtime_ns': stat.st_mtime_ns,
-        })
+        signatures.append(
+            {
+                "file": path.name,
+                "size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+            }
+        )
     return signatures
 
 
 def _signature_key(signatures):
-    encoded = json.dumps(signatures, sort_keys=True, separators=(',', ':')).encode()
+    encoded = json.dumps(signatures, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha1(encoded).hexdigest()[:12]
 
 
@@ -244,13 +243,13 @@ def _load_offsets_cache(cache_path, expected_signatures):
     if cache_path is None or not cache_path.exists():
         return None
     try:
-        with open(cache_path, 'r') as f:
+        with open(cache_path, "r") as f:
             data = json.load(f)
         # v1/v2 沒把實際檔案版本納入身分；同名 tweakreg 被 self-blur 或重跑覆寫
         # 後仍可能誤中舊快取。保留舊檔，但一律視為 cache miss。
-        if data.get('schema_version') != 3:
+        if data.get("schema_version") != 3:
             return None
-        if data.get('input_signatures') != expected_signatures:
+        if data.get("input_signatures") != expected_signatures:
             return None
         return data
     except Exception:
@@ -261,16 +260,16 @@ def _save_offsets_cache(cache_path, input_signatures, filenames, offsets, diagno
     if cache_path is None:
         return
     data = {
-        'schema_version': 3,
-        'input_signatures': input_signatures,
-        'files': filenames,
-        'offsets': {fn: float(o) for fn, o in zip(filenames, offsets)},
-        'diagnostics': diagnostics,
+        "schema_version": 3,
+        "input_signatures": input_signatures,
+        "files": filenames,
+        "offsets": {fn: float(o) for fn, o in zip(filenames, offsets)},
+        "diagnostics": diagnostics,
     }
-    tmp = cache_path.with_suffix(cache_path.suffix + '.tmp')
-    with open(tmp, 'w') as f:
+    tmp = cache_path.with_suffix(cache_path.suffix + ".tmp")
+    with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
-        f.write('\n')
+        f.write("\n")
     os.replace(tmp, cache_path)
 
 
@@ -292,14 +291,14 @@ def _load_checkpoint(checkpoint_path):
     done = {}
     if checkpoint_path is None or not checkpoint_path.exists():
         return done
-    with open(checkpoint_path, 'r') as f:
+    with open(checkpoint_path, "r") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             try:
                 rec = json.loads(line)
-                done[(rec['i'], rec['j'])] = rec['diff']
+                done[(rec["i"], rec["j"])] = rec["diff"]
             except Exception:
                 continue  # 忽略寫到一半被中斷的壞行
     return done
@@ -308,8 +307,8 @@ def _load_checkpoint(checkpoint_path):
 def _append_checkpoint(checkpoint_path, fname_i, fname_j, diff):
     if checkpoint_path is None:
         return
-    with open(checkpoint_path, 'a') as f:
-        f.write(json.dumps({'i': fname_i, 'j': fname_j, 'diff': diff}) + '\n')
+    with open(checkpoint_path, "a") as f:
+        f.write(json.dumps({"i": fname_i, "j": fname_j, "diff": diff}) + "\n")
 
 
 def _pairwise_diff_task(i, j):
@@ -344,31 +343,30 @@ def _solve_global_offsets(n_slices, match_records):
         )
 
     n_matches = len(match_records)
-    
+
     # 方程式: O_B - O_A = diff
     A = lil_matrix((n_matches + 1, n_slices))
     b = np.zeros(n_matches + 1)
-    
+
     for row, (idx_A, idx_B, diff) in enumerate(match_records):
         A[row, idx_B] = 1
         A[row, idx_A] = -1
         b[row] = diff
-        
+
     # 錨點約束：將第一張圖的 offset 設為 0，避免無限多組解
     A[n_matches, 0] = 1
     b[n_matches] = 0
-    
-    result = lsqr(A.tocsr(), b) # type: ignore
+
+    result = lsqr(A.tocsr(), b)  # type: ignore
     return result[0]
 
 
 def _solution_diagnostics(offsets, match_records, filenames):
     """建立可留存的殘差摘要，讓矩形接縫能反查到具體 tile/edge。"""
     offsets = np.asarray(offsets, dtype=float)
-    residuals = np.array([
-        (offsets[j] - offsets[i]) - float(diff)
-        for i, j, diff in match_records
-    ], dtype=float)
+    residuals = np.array(
+        [(offsets[j] - offsets[i]) - float(diff) for i, j, diff in match_records], dtype=float
+    )
     degrees = np.zeros(len(filenames), dtype=int)
     for i, j, _ in match_records:
         degrees[i] += 1
@@ -377,43 +375,46 @@ def _solution_diagnostics(offsets, match_records, filenames):
     if residuals.size:
         abs_residuals = np.abs(residuals)
         residual_summary = {
-            'rms': float(np.sqrt(np.mean(residuals ** 2))),
-            'abs_p50': float(np.percentile(abs_residuals, 50)),
-            'abs_p95': float(np.percentile(abs_residuals, 95)),
-            'abs_max': float(np.max(abs_residuals)),
+            "rms": float(np.sqrt(np.mean(residuals**2))),
+            "abs_p50": float(np.percentile(abs_residuals, 50)),
+            "abs_p95": float(np.percentile(abs_residuals, 95)),
+            "abs_max": float(np.max(abs_residuals)),
         }
         worst_indices = np.argsort(abs_residuals)[-20:][::-1]
     else:
-        residual_summary = {'rms': 0.0, 'abs_p50': 0.0, 'abs_p95': 0.0, 'abs_max': 0.0}
+        residual_summary = {"rms": 0.0, "abs_p50": 0.0, "abs_p95": 0.0, "abs_max": 0.0}
         worst_indices = []
 
     worst_edges = []
     for edge_idx in worst_indices:
         i, j, diff = match_records[int(edge_idx)]
-        worst_edges.append({
-            'file_a': filenames[i],
-            'file_b': filenames[j],
-            'measured_b_minus_a': float(diff),
-            'solved_b_minus_a': float(offsets[j] - offsets[i]),
-            'residual': float(residuals[edge_idx]),
-        })
+        worst_edges.append(
+            {
+                "file_a": filenames[i],
+                "file_b": filenames[j],
+                "measured_b_minus_a": float(diff),
+                "solved_b_minus_a": float(offsets[j] - offsets[i]),
+                "residual": float(residuals[edge_idx]),
+            }
+        )
 
     return {
-        'n_slices': len(filenames),
-        'n_edges': len(match_records),
-        'offset_min': float(np.min(offsets)),
-        'offset_median': float(np.median(offsets)),
-        'offset_max': float(np.max(offsets)),
-        'degree_min': int(np.min(degrees)),
-        'degree_median': float(np.median(degrees)),
-        'degree_max': int(np.max(degrees)),
-        'residual': residual_summary,
-        'per_file': [
-            {'file': name, 'offset': float(offset), 'degree': int(degree)}
+        "n_slices": len(filenames),
+        "n_edges": len(match_records),
+        "offset_min": float(np.min(offsets)),
+        "offset_median": float(np.median(offsets)),
+        "offset_max": float(np.max(offsets)),
+        "degree_min": int(np.min(degrees)),
+        "degree_median": float(np.median(degrees)),
+        "degree_max": int(np.max(degrees)),
+        "residual": residual_summary,
+        "per_file": [
+            {"file": name, "offset": float(offset), "degree": int(degree)}
             for name, offset, degree in zip(filenames, offsets, degrees)
         ],
-        'worst_edges': worst_edges,
+        "worst_edges": worst_edges,
     }
+
 
 def equalize_backgrounds(tweakreg_files: list) -> list:
     """
@@ -421,33 +422,29 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
     """
     print("    🧠 讀取已對齊的碎片並初始化圖論節點...")
     slices = []
-    
+
     for f in tweakreg_files:
         with datamodels.open(f) as model:
             data = model.data.copy()
-            dq = model.dq.copy()       # 🌟 新增：拿取 DQ 矩陣
+            dq = model.dq.copy()  # 🌟 新增：拿取 DQ 矩陣
             gwcs = model.meta.wcs
-            
+
             # 🌟 攔截點：剔除宇宙射線與無效像素
             # DQ != 0 代表該像素有問題 (宇宙射線、壞點等)
-            bad_pixels_mask = (dq != 0)
+            bad_pixels_mask = dq != 0
             data[bad_pixels_mask] = np.nan
-            
+
             # 印出來看看我們揪出了多少宇宙射線 (確認這招有沒有效)
             # print(f"      - {os.path.basename(f)}: 擋下了 {np.sum(bad_pixels_mask)} 個壞點")
-            
-            slices.append({
-                'file': os.path.basename(f),
-                'data': data,
-                'wcs': gwcs
-            })
-            
+
+            slices.append({"file": os.path.basename(f), "data": data, "wcs": gwcs})
+
     n_slices = len(slices)
     if n_slices <= 1:
         print("    ⚠️ 切片數量小於或等於 1，跳過背景匹配。")
-        return [(s['data'], s['wcs']) for s in slices]
+        return [(s["data"], s["wcs"]) for s in slices]
 
-    filenames = [s['file'] for s in slices]
+    filenames = [s["file"] for s in slices]
     input_signatures = _input_signatures(tweakreg_files)
     offsets_cache_path = _offsets_cache_path_for(tweakreg_files)
     cached_solution = _load_offsets_cache(offsets_cache_path, input_signatures)
@@ -458,36 +455,46 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
     if cached_solution is not None:
         # 上次已經完整解出這批檔案的 offset 了 (只是後面疊合階段才失敗)，
         # 直接沿用，省掉整段配對 + reproject_interp + 求解，可能省下數小時。
-        print(f"    💾 偵測到背景 offset 快取，檔案清單完全吻合，直接沿用、跳過重新配對。")
-        offsets = np.array([cached_solution['offsets'][fn] for fn in filenames])
-        diagnostics = cached_solution.get('diagnostics', {})
+        print("    💾 偵測到背景 offset 快取，檔案清單完全吻合，直接沿用、跳過重新配對。")
+        offsets = np.array([cached_solution["offsets"][fn] for fn in filenames])
+        diagnostics = cached_solution.get("diagnostics", {})
         if diagnostics:
-            residual = diagnostics.get('residual', {})
-            print(f"    📊 快取診斷：edge residual RMS={residual.get('rms', float('nan')):.6g}，"
-                  f"P95={residual.get('abs_p95', float('nan')):.6g}，"
-                  f"max={residual.get('abs_max', float('nan')):.6g}")
+            residual = diagnostics.get("residual", {})
+            print(
+                f"    📊 快取診斷：edge residual RMS={residual.get('rms', float('nan')):.6g}，"
+                f"P95={residual.get('abs_p95', float('nan')):.6g}，"
+                f"max={residual.get('abs_max', float('nan')):.6g}"
+            )
     else:
         # --- 🌟 快取每張圖的 footprint，避免原本 O(n^2) 次重複的 WCS 邊界計算 ---
         # (footprint 只跟這張圖自己的 WCS/尺寸有關，跟配對對象無關，每張圖只需要算一次)
         print(f"    📐 預先計算 {n_slices} 張圖各自的天空範圍 (footprint)...")
         footprints = []
         for s in slices:
-            coord = _get_footprint(s['wcs'], s['data'].shape)
-            footprints.append((
-                np.min(coord[:, 0]), np.max(coord[:, 0]),
-                np.min(coord[:, 1]), np.max(coord[:, 1]),
-            ))
+            coord = _get_footprint(s["wcs"], s["data"].shape)
+            footprints.append(
+                (
+                    np.min(coord[:, 0]),
+                    np.max(coord[:, 0]),
+                    np.min(coord[:, 1]),
+                    np.max(coord[:, 1]),
+                )
+            )
 
         # 不再兩兩全配對：每個節點只留「bounding box 重疊面積最大」的前 K 個鄰居，
         # 再用連通性檢查補足必要的橋接邊，避免整個 mosaic 被切成互相沒有背景
         # 約束的孤島。詳見 _select_matching_edges 的說明。
         k_neighbors = max(1, int(BG_MATCH_K_NEIGHBORS))
-        candidate_pairs, n_full_candidates, n_bridge = _select_matching_edges(n_slices, footprints, k_neighbors)
+        candidate_pairs, n_full_candidates, n_bridge = _select_matching_edges(
+            n_slices, footprints, k_neighbors
+        )
         candidate_pairs = list(candidate_pairs)
         n_all_pairs = n_slices * (n_slices - 1) // 2
-        print(f"    ✂️ 配對篩選：全配對 {n_all_pairs} 組 → bounding box 真的重疊的有 {n_full_candidates} 組 "
-              f"→ 每節點取前 K={k_neighbors} 個最大重疊面積鄰居後剩 {len(candidate_pairs)} 組 "
-              f"(其中 {n_bridge} 組是為了保證連通性額外補上的橋接邊)。")
+        print(
+            f"    ✂️ 配對篩選：全配對 {n_all_pairs} 組 → bounding box 真的重疊的有 {n_full_candidates} 組 "
+            f"→ 每節點取前 K={k_neighbors} 個最大重疊面積鄰居後剩 {len(candidate_pairs)} 組 "
+            f"(其中 {n_bridge} 組是為了保證連通性額外補上的橋接邊)。"
+        )
 
         # --- 🌟 中斷檢查點：這步很花時間 (幾千組配對、每組都要 reproject_interp)，
         # 而這台機器常常無預警重開機。用檔名比對上次留下的檢查點，已經算過的
@@ -497,7 +504,7 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
         match_records = []
         pairs_to_run = []
         for i, j in candidate_pairs:
-            key = (slices[i]['file'], slices[j]['file'])
+            key = (slices[i]["file"], slices[j]["file"])
             if key in done_map:
                 diff = done_map[key]
                 if diff is not None and np.isfinite(diff):
@@ -506,8 +513,10 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
                 pairs_to_run.append((i, j))
 
         if done_map:
-            print(f"    💾 偵測到中斷檢查點：{len(candidate_pairs) - len(pairs_to_run)} 組已算過、直接沿用，"
-                  f"剩下 {len(pairs_to_run)} 組要算。")
+            print(
+                f"    💾 偵測到中斷檢查點：{len(candidate_pairs) - len(pairs_to_run)} 組已算過、直接沿用，"
+                f"剩下 {len(pairs_to_run)} 組要算。"
+            )
 
         print(f"    🔍 平行計算 {len(pairs_to_run)} 組交集的背景落差...")
         global _shared_slices
@@ -516,7 +525,9 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
         n_workers = max(1, int(PIPELINE_MAX_WORKERS))
         try:
             with ProcessPoolExecutor(max_workers=n_workers) as executor:
-                futures = {executor.submit(_pairwise_diff_task, i, j): (i, j) for i, j in pairs_to_run}
+                futures = {
+                    executor.submit(_pairwise_diff_task, i, j): (i, j) for i, j in pairs_to_run
+                }
                 with tqdm(total=len(pairs_to_run), desc="    [背景交集計算]", leave=False) as pbar:
                     for future in as_completed(futures):
                         i, j = futures[future]
@@ -524,7 +535,9 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
                             _, _, diff = future.result()
                             if diff is not None and np.isfinite(diff):
                                 match_records.append((i, j, diff))
-                            _append_checkpoint(checkpoint_path, slices[i]['file'], slices[j]['file'], diff)
+                            _append_checkpoint(
+                                checkpoint_path, slices[i]["file"], slices[j]["file"], diff
+                            )
                         except Exception as e:
                             print(f"    ⚠️ 配對 ({i},{j}) 計算失敗: {e}")
                         pbar.update(1)
@@ -534,14 +547,14 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
         print(f"    ⚖️ 成功建立 {len(match_records)} 個有效邊界約束，求解全局最小平方法...")
         offsets = _solve_global_offsets(n_slices, match_records)
         diagnostics = _solution_diagnostics(offsets, match_records, filenames)
-        residual = diagnostics['residual']
-        print(f"    📊 解算診斷：edge residual RMS={residual['rms']:.6g}，"
-              f"P95={residual['abs_p95']:.6g}，max={residual['abs_max']:.6g}；"
-              f"offset 範圍 [{diagnostics['offset_min']:.6g}, "
-              f"{diagnostics['offset_max']:.6g}]")
-        _save_offsets_cache(
-            offsets_cache_path, input_signatures, filenames, offsets, diagnostics
+        residual = diagnostics["residual"]
+        print(
+            f"    📊 解算診斷：edge residual RMS={residual['rms']:.6g}，"
+            f"P95={residual['abs_p95']:.6g}，max={residual['abs_max']:.6g}；"
+            f"offset 範圍 [{diagnostics['offset_min']:.6g}, "
+            f"{diagnostics['offset_max']:.6g}]"
         )
+        _save_offsets_cache(offsets_cache_path, input_signatures, filenames, offsets, diagnostics)
 
     print("    ✨ 套用背景 Offset 修正...")
     # 🌟 一邊做一邊把原始那份放掉：扣掉 offset 會產生一份新陣列，如果做完整輪
@@ -550,8 +563,8 @@ def equalize_backgrounds(tweakreg_files: list) -> list:
     # 11GB 的機器逼到只剩幾百 MB 可用，接著整個 Stage 3 都在 swap 上爬。
     equalized_data = []
     for idx, slc in enumerate(slices):
-        equalized_data.append((slc['data'] - offsets[idx], slc['wcs']))
-        slc['data'] = None
+        equalized_data.append((slc["data"] - offsets[idx], slc["wcs"]))
+        slc["data"] = None
 
     # 這次順利跑完了，檢查點就不需要了，清掉避免跟下次的批次搞混。
     if checkpoint_path is not None and checkpoint_path.exists():

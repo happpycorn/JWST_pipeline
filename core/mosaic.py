@@ -1,53 +1,45 @@
-import os
 import glob
-import json
-import time
-import shutil
 import hashlib
+import json
+import logging
+import os
+import shutil
+import time
 import warnings
-import numpy as np
-from pathlib import Path
-from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from tqdm import tqdm
-from astropy.io import fits
-from astropy.stats import sigma_clip, mad_std
+from contextlib import contextmanager
+from pathlib import Path
 
+import numpy as np
+from astropy.io import fits
+from astropy.stats import mad_std, sigma_clip
+from astropy.wcs.utils import pixel_to_pixel
 from jwst.associations.asn_from_list import asn_from_list
 from jwst.pipeline import Image3Pipeline
-from scipy.ndimage import distance_transform_edt
-from jwst import datamodels
-
-from astropy.wcs.utils import pixel_to_pixel
 from reproject import reproject_interp
-from reproject.mosaicking import find_optimal_celestial_wcs
 from reproject.array_utils import sample_array_edges
+from reproject.mosaicking import find_optimal_celestial_wcs
+from scipy.ndimage import distance_transform_edt
+from tqdm import tqdm
 
-import logging
-
+from config import (
+    CHUNK_SIZE_LIMIT_MB,
+    COADD_REPROJECT_WORKERS,
+    COADD_TMP_DIR,
+    ROOT_DIR,
+    STPIPE_LOG_LEVEL,
+    TWEAKREG_ABS_REFCAT,
+    TWEAKREG_MINOBJ,
+    TWEAKREG_SEARCHRAD,
+    TWEAKREG_SNR_THRESHOLD,
+    TWEAKREG_TOLERANCE,
+)
 from core.graph_bg_matcher import equalize_backgrounds
-from core.optics import select_band_files
-
-try:
-    from config import ROOT_DIR, TWEAKREG_ABS_REFCAT, TWEAKREG_SNR_THRESHOLD, TWEAKREG_MINOBJ, TWEAKREG_SEARCHRAD, TWEAKREG_TOLERANCE, STPIPE_LOG_LEVEL, CHUNK_SIZE_LIMIT_MB, PIPELINE_MAX_WORKERS, TARGET_NAME_EXCLUDE_SUBSTRINGS, COADD_TMP_DIR, COADD_REPROJECT_WORKERS, CROP_DEC_RANGE, EXCLUDE_FILE_PATTERNS
-except ImportError:
-    ROOT_DIR = Path("./")
-    TWEAKREG_ABS_REFCAT = 'GAIADR3'
-    TWEAKREG_SNR_THRESHOLD = 5.0
-    TWEAKREG_MINOBJ = 5
-    TWEAKREG_SEARCHRAD = 15.0
-    TWEAKREG_TOLERANCE = 1.5
-    STPIPE_LOG_LEVEL = "ERROR"
-    CHUNK_SIZE_LIMIT_MB = 4096
-    PIPELINE_MAX_WORKERS = 3
-    COADD_REPROJECT_WORKERS = 1
-    COADD_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "coadd"
-    CROP_DEC_RANGE = None
-    EXCLUDE_FILE_PATTERNS = []
-    TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD"]
+from core.selection import Selection, for_target, stack_inputs
 
 # 必須排在上面的 config import 之後 —— 這行要讀 STPIPE_LOG_LEVEL。
 logging.getLogger("stpipe").setLevel(getattr(logging, STPIPE_LOG_LEVEL, logging.ERROR))
+
 
 @contextmanager
 def _timed(label: str, timings: dict, quiet: bool = False):
@@ -59,34 +51,36 @@ def _timed(label: str, timings: dict, quiet: bool = False):
     if not quiet:
         print(f"    ⏱️  [{label}] 耗時 {dt:.1f} 秒")
 
+
 def _run_forgiving_tweakreg(asn_path: str, output_dir: str):
     """
     執行寬容模式的 TweakReg，專門對付星點暗弱的深空或星系影像。
     """
     print("    🎯 啟動 TweakReg 座標校準 (寬容模式)...")
     pipe3 = Image3Pipeline()
-    pipe3.output_dir = output_dir # type: ignore
-    pipe3.save_results = True           
-    
+    pipe3.output_dir = output_dir  # type: ignore
+    pipe3.save_results = True
+
     # 開啟 TweakReg 並套用寬容參數
-    pipe3.tweakreg.skip = False         # type: ignore
-    pipe3.tweakreg.save_results = True    # type: ignore
-    pipe3.tweakreg.abs_refcat = TWEAKREG_ABS_REFCAT # type: ignore
-    pipe3.tweakreg.snr_threshold = TWEAKREG_SNR_THRESHOLD    # type: ignore
-    pipe3.tweakreg.minobj = TWEAKREG_MINOBJ             # type: ignore
-    pipe3.tweakreg.searchrad = TWEAKREG_SEARCHRAD        # type: ignore
-    pipe3.tweakreg.tolerance = TWEAKREG_TOLERANCE        # type: ignore
+    pipe3.tweakreg.skip = False  # type: ignore
+    pipe3.tweakreg.save_results = True  # type: ignore
+    pipe3.tweakreg.abs_refcat = TWEAKREG_ABS_REFCAT  # type: ignore
+    pipe3.tweakreg.snr_threshold = TWEAKREG_SNR_THRESHOLD  # type: ignore
+    pipe3.tweakreg.minobj = TWEAKREG_MINOBJ  # type: ignore
+    pipe3.tweakreg.searchrad = TWEAKREG_SEARCHRAD  # type: ignore
+    pipe3.tweakreg.tolerance = TWEAKREG_TOLERANCE  # type: ignore
     # 僅允許平移。實測過 'rshift' (旋轉+平移) 對 MIRI 那個星點分裂問題完全沒有
     # 影響 (位移量一模一樣)，所以維持原本的保守選擇，避免點源少時旋轉自由度發散。
-    pipe3.tweakreg.fitgeometry = 'shift'  # type: ignore
-    
+    pipe3.tweakreg.fitgeometry = "shift"  # type: ignore
+
     # 關閉其他官方疊合步驟，我們等一下自己做
-    pipe3.outlier_detection.skip = True    # type: ignore
-    pipe3.skymatch.skip = True           # type: ignore
-    pipe3.resample.skip = True           # type: ignore
-    pipe3.source_catalog.skip = True     # type: ignore
-    
-    pipe3.run(asn_path) # type: ignore
+    pipe3.outlier_detection.skip = True  # type: ignore
+    pipe3.skymatch.skip = True  # type: ignore
+    pipe3.resample.skip = True  # type: ignore
+    pipe3.source_catalog.skip = True  # type: ignore
+
+    pipe3.run(asn_path)  # type: ignore
+
 
 def _reproject_single_image(data, wcs_slice, wcs_out, shape_out, feather_pixels):
     """
@@ -123,7 +117,7 @@ def _reproject_single_image(data, wcs_slice, wcs_out, shape_out, feather_pixels)
     dist_map = distance_transform_edt(valid_mask)
 
     # 轉換為 0.0 ~ 1.0 的漸層權重圖
-    weight_map = np.clip(dist_map / feather_pixels, 0.0, 1.0) # type: ignore
+    weight_map = np.clip(dist_map / feather_pixels, 0.0, 1.0)  # type: ignore
 
     ny_out, nx_out = shape_out
 
@@ -155,15 +149,19 @@ def _reproject_single_image(data, wcs_slice, wcs_out, shape_out, feather_pixels)
         shape_sub = (y_max - y_min, x_max - x_min)
 
         proj_data_sub, _ = reproject_interp((data, wcs_slice), wcs_out_sub, shape_out=shape_sub)
-        proj_weight_sub, _ = reproject_interp((weight_map, wcs_slice), wcs_out_sub, shape_out=shape_sub)
+        proj_weight_sub, _ = reproject_interp(
+            (weight_map, wcs_slice), wcs_out_sub, shape_out=shape_sub
+        )
 
     # 降成 float32 的時機刻意跟舊版一致 (舊版是在寫進 float32 立方體那一刻隱式
     # 降型)，兩邊都是 round-to-nearest，確保數值 bit-for-bit 相同。
     bbox = (y_min, y_max, x_min, x_max)
-    return (bbox,
-            proj_data_sub.astype(np.float32, copy=False),
-            proj_weight_sub.astype(np.float32, copy=False),
-            time.perf_counter() - t0)
+    return (
+        bbox,
+        proj_data_sub.astype(np.float32, copy=False),
+        proj_weight_sub.astype(np.float32, copy=False),
+        time.perf_counter() - t0,
+    )
 
 
 def _store_identity(tweakreg_files: list, wcs_out, shape_out) -> str:
@@ -214,8 +212,10 @@ def _load_projection_manifest(store_dir: Path, identity: str) -> dict:
             bbox = rec.get("bbox")
             if bbox is not None:
                 # 再確認檔案真的還在 (有人手動刪過就不能算數)
-                if not (store_dir / f"d{i:05d}.npy").exists() or \
-                   not (store_dir / f"w{i:05d}.npy").exists():
+                if (
+                    not (store_dir / f"d{i:05d}.npy").exists()
+                    or not (store_dir / f"w{i:05d}.npy").exists()
+                ):
                     continue
                 bbox = tuple(bbox)
             done[i] = bbox
@@ -234,8 +234,9 @@ def _save_npy_atomic(path: Path, arr) -> None:
     os.replace(tmp, path)
 
 
-def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timings: dict,
-                          identity: str = "") -> list:
+def _project_all_to_store(
+    input_data, wcs_out, shape_out, store_dir: Path, timings: dict, identity: str = ""
+) -> list:
     """
     Stage 3 疊合第一階段：把每張圖投影到共同畫布，只把「它實際覆蓋到的小塊」
     落地到 store_dir，回傳每張圖的 bounding box 清單 (沒重疊的圖為 None)。
@@ -274,8 +275,14 @@ def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timin
     n_workers = max(1, int(COADD_REPROJECT_WORKERS))
     with ThreadPoolExecutor(max_workers=n_workers) as executor:
         futures = {
-            executor.submit(_reproject_single_image, input_data[i][0], input_data[i][1],
-                            wcs_out, shape_out, FEATHER_PIXELS): i
+            executor.submit(
+                _reproject_single_image,
+                input_data[i][0],
+                input_data[i][1],
+                wcs_out,
+                shape_out,
+                FEATHER_PIXELS,
+            ): i
             for i in todo
         }
         with tqdm(total=len(futures), desc="    [投影與羽化]", leave=False) as pbar:
@@ -312,14 +319,20 @@ def _project_all_to_store(input_data, wcs_out, shape_out, store_dir: Path, timin
 
     manifest_f.close()
 
-    timings["投影與羽化 (reproject_interp)"] = timings.get("投影與羽化 (reproject_interp)", 0.0) + reproject_total_time
+    timings["投影與羽化 (reproject_interp)"] = (
+        timings.get("投影與羽化 (reproject_interp)", 0.0) + reproject_total_time
+    )
     n_done = len(todo)
     avg_per_image = reproject_total_time / n_done if n_done else 0.0
-    print(f"    ⏱️  [投影與羽化] 耗時 {reproject_total_time:.1f} 秒 "
-          f"(本次投影 {n_done} 張，平均 {avg_per_image:.2f} 秒/張；沿用 {len(done)} 張)")
+    print(
+        f"    ⏱️  [投影與羽化] 耗時 {reproject_total_time:.1f} 秒 "
+        f"(本次投影 {n_done} 張，平均 {avg_per_image:.2f} 秒/張；沿用 {len(done)} 張)"
+    )
     total_bytes = sum(p.stat().st_size for p in store_dir.glob("*.npy"))
-    print(f"    💾 投影暫存共 {total_bytes / 1024 ** 3:.1f} GB 落地於 {store_dir} "
-          f"(本次新增 {bytes_written / 1024 ** 3:.1f} GB)")
+    print(
+        f"    💾 投影暫存共 {total_bytes / 1024**3:.1f} GB 落地於 {store_dir} "
+        f"(本次新增 {bytes_written / 1024**3:.1f} GB)"
+    )
 
     return boxes
 
@@ -348,7 +361,7 @@ def _pick_stack_chunk_size(boxes: list, ny: int, nx: int, budget_mb: int):
     11 GB 的機器上必定 OOM。現在每帶只會用到「真的跟這帶重疊」的那幾張圖，
     張數由 bounding box 決定，所以帶高可以反過來從記憶體預算回推。
     """
-    budget_bytes = max(1, int(budget_mb)) * 1024 ** 2
+    budget_bytes = max(1, int(budget_mb)) * 1024**2
     # data cube + weight cube 各 4 bytes/像素，再加上 sigma_clip 產生的 masked
     # array (資料副本 4 bytes + mask 1 byte)，整體抓 4 倍 data cube 當預估。
     OVERHEAD_FACTOR = 4
@@ -373,8 +386,10 @@ def _stack_from_store(boxes: list, store_dir: Path, shape_out, timings: dict):
     footprint_final = np.zeros((ny, nx), dtype=bool)
 
     chunk_size, max_per_band, est_bytes = _pick_stack_chunk_size(boxes, ny, nx, CHUNK_SIZE_LIMIT_MB)
-    print(f"    🧮 疊合橫帶高度 {chunk_size} 列 (單帶最多 {max_per_band} 張重疊，"
-          f"峰值記憶體預估 {est_bytes / 1024 ** 2:.0f} MB / 上限 {CHUNK_SIZE_LIMIT_MB} MB)。")
+    print(
+        f"    🧮 疊合橫帶高度 {chunk_size} 列 (單帶最多 {max_per_band} 張重疊，"
+        f"峰值記憶體預估 {est_bytes / 1024**2:.0f} MB / 上限 {CHUNK_SIZE_LIMIT_MB} MB)。"
+    )
 
     n_chunks = 0
     stacking_total_time = 0.0
@@ -390,8 +405,9 @@ def _stack_from_store(boxes: list, store_dir: Path, shape_out, timings: dict):
             # 都是 NaN，而 sigma_clip 會自動把 NaN 視為 masked、np.nansum 也把
             # NaN 當 0、np.any(~isnan) 對它恆為 False —— 所以把它們排除掉對結果
             # 沒有任何影響。這正是這次改寫能同時省記憶體又不動到數值的關鍵。
-            sel = [i for i, b in enumerate(boxes)
-                   if b is not None and b[0] < y_end and b[1] > y_start]
+            sel = [
+                i for i, b in enumerate(boxes) if b is not None and b[0] < y_end and b[1] > y_start
+            ]
 
             if not sel:
                 # 這一帶完全沒有資料，array_final 維持 NaN、footprint 維持 False。
@@ -408,22 +424,27 @@ def _stack_from_store(boxes: list, store_dir: Path, shape_out, timings: dict):
                 ry0, ry1 = max(y0, y_start), min(y1, y_end)
                 # mmap_mode='r' 讓我們只讀這張圖落在本橫帶的那幾列，不必把
                 # 整塊小圖載進來。
-                d = np.load(store_dir / f"d{i:05d}.npy", mmap_mode='r')
-                w = np.load(store_dir / f"w{i:05d}.npy", mmap_mode='r')
-                data_chunk[k, ry0 - y_start:ry1 - y_start, x0:x1] = d[ry0 - y0:ry1 - y0, :]
-                weight_chunk[k, ry0 - y_start:ry1 - y_start, x0:x1] = w[ry0 - y0:ry1 - y0, :]
+                d = np.load(store_dir / f"d{i:05d}.npy", mmap_mode="r")
+                w = np.load(store_dir / f"w{i:05d}.npy", mmap_mode="r")
+                data_chunk[k, ry0 - y_start : ry1 - y_start, x0:x1] = d[ry0 - y0 : ry1 - y0, :]
+                weight_chunk[k, ry0 - y_start : ry1 - y_start, x0:x1] = w[ry0 - y0 : ry1 - y0, :]
                 del d, w
 
             # 沿 Z 軸尋找並剔除極端值
             clipped_data = sigma_clip(
-                data_chunk, sigma=3.0, maxiters=3, axis=0, masked=True, stdfunc=mad_std,
+                data_chunk,
+                sigma=3.0,
+                maxiters=3,
+                axis=0,
+                masked=True,
+                stdfunc=mad_std,
             )
 
             if isinstance(clipped_data, tuple):
                 clipped_data = clipped_data[0]
 
             # 建立有效像素遮罩 (未被剔除 且 不是 NaN 的像素)
-            valid_mask = ~clipped_data.mask & ~np.isnan(data_chunk) # type: ignore
+            valid_mask = ~clipped_data.mask & ~np.isnan(data_chunk)  # type: ignore
 
             # 🌟 加權平均 (Weighted Average)
             weighted_sum = np.nansum(data_chunk * weight_chunk * valid_mask, axis=0)
@@ -452,7 +473,9 @@ def _stack_from_store(boxes: list, store_dir: Path, shape_out, timings: dict):
     return array_final, footprint_final
 
 
-def _custom_median_coadd(tweakreg_files: list, output_path: str, s3_dir: Path, timings: dict = None):
+def _custom_median_coadd(
+    tweakreg_files: list, output_path: str, s3_dir: Path, timings: dict = None
+):
     """
     💎 終極疊合引擎：圖論亮度統一 + 距離羽化權重 + 分塊 Sigma-Clip 疊合
     """
@@ -520,91 +543,22 @@ def _custom_median_coadd(tweakreg_files: list, output_path: str, s3_dir: Path, t
         print(f"    ⏱️  {label}: {dt:.1f} 秒")
 
 
-def _get_target_name(fits_path) -> str:
-    """讀本地 FITS 檔頭的 TARGPROP，用來在不重新查 MAST 的情況下判斷這張圖屬於哪個 target/tile。"""
-    try:
-        with fits.open(fits_path) as hdul:
-            return str(hdul[0].header.get('TARGPROP', ''))
-    except Exception:
-        return ''
-
-
-def _filter_excluded_targets(file_list: list) -> list:
-    """
-    依 config.TARGET_NAME_EXCLUDE_SUBSTRINGS 過濾掉不想要的 target/tile (例如
-    N159S)。跟 downloader.py 下載階段用的是同一份排除清單，確保「下載時排除的」
-    跟「Stage 3 疊合時排除的」是同一組規則，不會兩邊各自認定不一致。
-    """
-    if not TARGET_NAME_EXCLUDE_SUBSTRINGS or not file_list:
-        return file_list
-    kept, excluded_count = [], 0
-    for f in file_list:
-        name = _get_target_name(f).upper()
-        if any(sub.upper() in name for sub in TARGET_NAME_EXCLUDE_SUBSTRINGS):
-            excluded_count += 1
-        else:
-            kept.append(f)
-    if excluded_count:
-        print(f"    🧹 依排除清單 {TARGET_NAME_EXCLUDE_SUBSTRINGS} 過濾掉 {excluded_count} 筆檔案。")
-    return kept
-
-
-def _filter_crop_and_excluded(file_list: list) -> list:
-    """
-    依 config.CROP_DEC_RANGE / EXCLUDE_OBS_IDS 過濾掉不相關/已知有問題的檔案，
-    跟 downloader.py 下載階段用的是同一份設定。這裡再做一次是因為既有的
-    cal/tweakreg 檔案可能是在這兩個設定值出現「之前」就已經跑完 Stage 1&2
-    的 (例如 Terzan 5 的 F115W)，靠下載階段那次過濾攔不住，得在 Stage 3
-    的輸入這裡再把關一次。
-    """
-    if not file_list or (not CROP_DEC_RANGE and not EXCLUDE_FILE_PATTERNS):
-        return file_list
-    kept, n_crop, n_pat = [], 0, 0
-    for f in file_list:
-        name = os.path.basename(f)
-        if EXCLUDE_FILE_PATTERNS and any(all(frag in name for frag in pat) for pat in EXCLUDE_FILE_PATTERNS):
-            n_pat += 1
-            continue
-        if CROP_DEC_RANGE:
-            try:
-                hdr = fits.getheader(f, ('SCI', 1))
-                dec = hdr.get('DEC_REF') or hdr.get('CRVAL2')
-            except Exception:
-                dec = None
-            if dec is None or not (CROP_DEC_RANGE[0] <= dec <= CROP_DEC_RANGE[1]):
-                n_crop += 1
-                continue
-        kept.append(f)
-    if n_crop or n_pat:
-        print(f"    🧹 空間裁切/壞資料排除：跳過 {n_crop} 筆裁切區外的檔案、"
-              f"{n_pat} 筆命中排除 pattern {EXCLUDE_FILE_PATTERNS} 的檔案，剩下 {len(kept)} 筆。")
-    return kept
-
-
-def select_stack_inputs(file_list: list, filt: str) -> list:
-    """
-    挑出真正該疊進 filt 成品的檔案：濾鏡相符、不在目標排除清單、在裁切範圍內、
-    不是已知壞檔。所有會疊合切片的步驟 (Stage 3 與 Stage 3.5 self-blur) 都要用
-    這一個入口，否則前一步排除的檔案會在下一步重新疊合時又被放回來。
-    """
-    kept = select_band_files(file_list, filt)
-    kept = _filter_excluded_targets(kept)
-    return _filter_crop_and_excluded(kept)
-
-
-def run_stage_3(target: str, task: dict):
+def run_stage_3(target: str, task: dict, rules: Selection | None = None):
     """
     Stage 3 總管：建立關聯表 -> WCS 對齊 -> 投影疊合
+
+    rules 是挑檔規則，不給就依 target 去找 (見 core/selection.py)。
     """
+    rules = rules or for_target(target)
     filt = task.get("filter", "Unknown")
     base_dir = Path(ROOT_DIR) / target / filt
-    
+
     s2_dir = base_dir / "03_stage2"
     s3_dir = base_dir / "04_stage3"
     s3_dir.mkdir(parents=True, exist_ok=True)
-    
+
     final_output_path = str(s3_dir / f"{target}_{filt}_final_i2d.fits")
-    
+
     if os.path.exists(final_output_path):
         print(f"  ⏭️ {filt} 的 Stage 3 疊合影像已存在，跳過。")
         return
@@ -614,7 +568,7 @@ def run_stage_3(target: str, task: dict):
     # 1. 抓取 S2 的檔案並建立關聯表 (Association)，先套用 target 排除清單
     # (例如只留 N159 主體、排除 N159S)，不想要的 tile 從一開始就不會進 TweakReg。
     all_cal_files = glob.glob(str(s2_dir / "*_cal.fits"))
-    cal_files = select_stack_inputs(all_cal_files, filt)
+    cal_files = stack_inputs(all_cal_files, filt, rules)
     if not cal_files:
         print(f"    ⚠️ 在 {s2_dir} 找不到 _cal.fits 檔案 (或都被排除清單濾掉了)。")
         return
@@ -641,18 +595,22 @@ def run_stage_3(target: str, task: dict):
         need = {os.path.basename(p).replace("_cal.fits", "_tweakreg.fits") for p in cal_files}
         missing = need - have
         if missing:
-            print(f"    ⚠️ 既有的 _tweakreg.fits 少了 {len(missing)} 筆 (這次要疊的 {len(need)} 張裡)，"
-                  f"上次 TweakReg 應該是中途失敗，重跑 TweakReg。")
+            print(
+                f"    ⚠️ 既有的 _tweakreg.fits 少了 {len(missing)} 筆 (這次要疊的 {len(need)} 張裡)，"
+                f"上次 TweakReg 應該是中途失敗，重跑 TweakReg。"
+            )
             existing_tweakreg = []
 
     if existing_tweakreg:
-        print(f"    ⏭️ 偵測到 {len(existing_tweakreg)} 筆已存在的 _tweakreg.fits，跳過 TweakReg，直接沿用既有結果。")
+        print(
+            f"    ⏭️ 偵測到 {len(existing_tweakreg)} 筆已存在的 _tweakreg.fits，跳過 TweakReg，直接沿用既有結果。"
+        )
     else:
         asn_filename = "l3_asn.json"
         asn_path = str(s2_dir / asn_filename)
 
         asn = asn_from_list(cal_files, product_name=f"{target}_{filt}_final")
-        with open(asn_path, 'w') as f:
+        with open(asn_path, "w") as f:
             _, serialized = asn.dump()
             f.write(serialized)
 
@@ -662,10 +620,12 @@ def run_stage_3(target: str, task: dict):
     # 3. 執行疊合，一樣套用 target 排除清單 (涵蓋「TweakReg 之前沒濾掉、但這次
     # 沿用了舊 tweakreg 結果」的情況，例如 F115W 這種舊結果混雜兩個 tile 的檔案)
     tweakreg_files = glob.glob(str(s3_dir / "*_tweakreg.fits"))
-    tweakreg_files = select_stack_inputs(tweakreg_files, filt)
+    tweakreg_files = stack_inputs(tweakreg_files, filt, rules)
     with _timed("Coadd", stage_timings):
         _custom_median_coadd(tweakreg_files, final_output_path, s3_dir)
 
     total = stage_timings.get("TweakReg", 0.0) + stage_timings.get("Coadd", 0.0)
-    print(f"  ⏱️  Stage 3 總耗時分解 → TweakReg: {stage_timings.get('TweakReg', 0.0):.1f}s | "
-          f"Coadd: {stage_timings.get('Coadd', 0.0):.1f}s | 總計: {total:.1f}s")
+    print(
+        f"  ⏱️  Stage 3 總耗時分解 → TweakReg: {stage_timings.get('TweakReg', 0.0):.1f}s | "
+        f"Coadd: {stage_timings.get('Coadd', 0.0):.1f}s | 總計: {total:.1f}s"
+    )

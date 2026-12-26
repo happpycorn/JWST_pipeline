@@ -5,8 +5,8 @@ Stage 3.5：self-blur 去條紋。
 ── 為什麼是這個做法 ─────────────────────────────────────────────
 
 Stage-1 的逐列 destriping (image1overf 手工版) 對延展發射會過扣星雲
-(STScI 自己記的已知侷限「fuller fields are left oversubtracted」)。skyloop
-那種「反投影 mosaic 當模型相減」對不齊單張切片 (PSF 變寬 + 配準誤差)，殘差被
+(STScI 自己記的已知侷限「fuller fields are left oversubtracted」)。
+「反投影 mosaic 當模型相減」則對不齊單張切片 (PSF 變寬 + 配準誤差)，殘差被
 mismatch 主導、幾乎沒用。
 
 self-blur 換個角度：真實場景是平滑的，1/f 是逐列的加性條紋。所以直接用
@@ -27,27 +27,22 @@ SIGMA 是「條紋寬度的截止」：比它窄的條紋進 residual 被扣掉�
 (官方也警告 channel-based 對延展發射不好)。全寬用整列 2048 的天空估共模就沒有
 這個接縫。所以先把一個 detector 的 4 個 amp 拼回 2048 寬、做完再拆回。
 """
-import re
+
 import glob
-import shutil
+import re
 import warnings
-from pathlib import Path
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
 from astropy.stats import SigmaClip
 from scipy.ndimage import gaussian_filter
 
-from core.mosaic import _custom_median_coadd, select_stack_inputs
+from config import ROOT_DIR, SELFBLUR_MIN_ROW_PIX, SELFBLUR_SIGMA
 from core.miri_selfblur import MIRI_SIGMA, miri_offsets
-
-try:
-    from config import ROOT_DIR, SELFBLUR_SIGMA, SELFBLUR_MIN_ROW_PIX
-except ImportError:
-    ROOT_DIR = Path("./")
-    SELFBLUR_SIGMA = 64.0
-    SELFBLUR_MIN_ROW_PIX = 30
+from core.mosaic import _custom_median_coadd
+from core.selection import Selection, for_target, stack_inputs
 
 
 def _nan_aware_blur(img, mask, sigma):
@@ -73,7 +68,7 @@ def _selfblur_offsets(full, bad, sigma, min_pix):
     if valid.sum() > 10:
         idx = np.arange(ny)
         return np.interp(idx, idx[valid], off[valid])
-    return np.zeros(ny)   # 整片幾乎沒天空 -> 不修 (交給別層)
+    return np.zeros(ny)  # 整片幾乎沒天空 -> 不修 (交給別層)
 
 
 def _process_detector(amp_paths: dict, sigma, min_pix):
@@ -94,7 +89,7 @@ def _process_detector(amp_paths: dict, sigma, min_pix):
         )
     w = arrs[idxs[0]].shape[1]
     ny = arrs[idxs[0]].shape[0]
-    full = np.concatenate([arrs[i] for i in idxs], axis=1)   # 2048 寬 (或 MIRI 單片)
+    full = np.concatenate([arrs[i] for i in idxs], axis=1)  # 2048 寬 (或 MIRI 單片)
     star = SigmaClip(sigma=3.0)(full).mask
     bad = star | ~np.isfinite(full)
     off = _selfblur_offsets(full, bad, sigma, min_pix)
@@ -102,7 +97,7 @@ def _process_detector(amp_paths: dict, sigma, min_pix):
     # 拆回寫入
     for k, i in enumerate(idxs):
         with fits.open(amp_paths[i], mode="update") as h:
-            h[1].data = full[:, k*w:(k+1)*w].astype(h[1].data.dtype)
+            h[1].data = full[:, k * w : (k + 1) * w].astype(h[1].data.dtype)
             h[1].header["SBLUR"] = (True, "self-blur row correction complete")
             h[1].header["SBSIGMA"] = (float(sigma), "self-blur Gaussian sigma (pixel)")
             h.flush()
@@ -117,7 +112,9 @@ def _process_miri(path):
         sci = h["SCI"]
         if sci.header.get("SBLUR"):
             if sci.header.get("SBAXIS") != "COLUMN":
-                raise ValueError("Previous row processing detected. Use fresh registered exposures.")
+                raise ValueError(
+                    "Previous row processing detected. Use fresh registered exposures."
+                )
             return False
         if h[0].header.get("DESTRIPE"):
             raise ValueError("Stage 1 row subtraction detected. Reprocess from UNCAL first.")
@@ -132,10 +129,12 @@ def _process_miri(path):
     return True
 
 
-def run_selfblur_refine(target: str, task: dict):
+def run_selfblur_refine(target: str, task: dict, rules: Selection | None = None):
     """
     Stage 3.5 總管：對 Stage 3 產出的 tweakreg 切片套 self-blur 去條紋、重疊。
     直接覆寫 04_stage3 的切片與疊合成品。
+
+    rules 是挑檔規則，不給就依 target 去找 (見 core/selection.py)。
     """
     filt = task.get("filter", "Unknown")
     miri = str(task.get("instrument", "")).upper().split("/")[0] == "MIRI"
@@ -154,7 +153,7 @@ def run_selfblur_refine(target: str, task: dict):
         print(f"    ⏭️ {s3_dir} 找不到 _tweakreg.fits，跳過 self-blur。")
         return
     # 這一步會改寫並重新疊合目錄裡的切片，輸入必須跟 Stage 3 用同一套規則挑選。
-    slices = select_stack_inputs(slices, filt)
+    slices = stack_inputs(slices, filt, rules or for_target(target))
     if not slices:
         print(f"    ⏭️ 沒有該疊進 {filt} 的切片，跳過 self-blur。")
         return
@@ -170,16 +169,18 @@ def run_selfblur_refine(target: str, task: dict):
             groups[name][0] = p
 
     sigma = MIRI_SIGMA if miri else SELFBLUR_SIGMA
-    print(f"    🧹 Stage 3.5 self-blur 去條紋 (σ={sigma})："
-          f"{len(groups)} 個 detector 群組...")
+    print(f"    🧹 Stage 3.5 self-blur 去條紋 (σ={sigma})：{len(groups)} 個 detector 群組...")
     n_processed = 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for amp_paths in groups.values():
             if miri and set(amp_paths) != {0}:
                 raise ValueError("MIRI requires one unsplit detector per exposure")
-            changed = (_process_miri(amp_paths[0]) if miri else
-                       _process_detector(amp_paths, sigma, SELFBLUR_MIN_ROW_PIX))
+            changed = (
+                _process_miri(amp_paths[0])
+                if miri
+                else _process_detector(amp_paths, sigma, SELFBLUR_MIN_ROW_PIX)
+            )
             if changed:
                 n_processed += 1
 
@@ -187,7 +188,7 @@ def run_selfblur_refine(target: str, task: dict):
             coadd_complete = False
             if Path(coadd_path).exists():
                 with fits.open(coadd_path) as h:
-                    ext = 'SCI' if 'SCI' in h else 0
+                    ext = "SCI" if "SCI" in h else 0
                     coadd_complete = bool(h[ext].header.get("SBLUR", False))
                     if miri:
                         coadd_complete &= h[ext].header.get("SBAXIS") == "COLUMN"
@@ -200,12 +201,11 @@ def run_selfblur_refine(target: str, task: dict):
         print("    🔁 self-blur 後重新疊合...")
         _custom_median_coadd(slices, coadd_path, s3_dir, {})
         with fits.open(coadd_path, mode="update") as h:
-            ext = 'SCI' if 'SCI' in h else 0
+            ext = "SCI" if "SCI" in h else 0
             h[ext].header["SBLUR"] = (True, "self-blur correction complete")
             if miri:
                 h[ext].header["SBAXIS"] = "COLUMN"
-            h[ext].header["SBSIGMA"] = (float(sigma),
-                                         "self-blur Gaussian sigma (pixel)")
+            h[ext].header["SBSIGMA"] = (float(sigma), "self-blur Gaussian sigma (pixel)")
             h.flush()
     print(f"    ✅ self-blur 完成，成品已更新: {Path(coadd_path).name}")
     return True

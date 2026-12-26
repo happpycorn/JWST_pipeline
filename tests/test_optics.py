@@ -5,12 +5,13 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-import config  # noqa: F401  sets the CRDS paths before jwst is imported
 from astropy.io import fits
 from astropy.table import Table
 
+import config  # noqa: F401  sets the CRDS paths before jwst is imported
 from core import destripe_selfblur, downloader, mosaic
 from core.optics import band_matches, select_band_files
+from core.selection import Selection
 
 
 def write(path, filt=None, pupil=None):
@@ -85,8 +86,12 @@ class PipelineGuardTests(unittest.TestCase):
         with redirect_stdout(self.log):
             kept = select_band_files(paths, "F444W")
         self.assertEqual(names(kept), ["wide_tweakreg.fits"])
-        for text in ("narrow_tweakreg.fits", "PUPIL=F470N", "blank_tweakreg.fits",
-                     "broken_tweakreg.fits"):
+        for text in (
+            "narrow_tweakreg.fits",
+            "PUPIL=F470N",
+            "blank_tweakreg.fits",
+            "broken_tweakreg.fits",
+        ):
             self.assertIn(text, self.log.getvalue())
         self.assertEqual(sorted(str(p) for p in folder.iterdir()), paths)
 
@@ -102,15 +107,14 @@ class PipelineGuardTests(unittest.TestCase):
         found = Table({"filters": ["F444W;F470N", "F444W"], "target_name": ["T", "T"]})
         with (
             patch.object(downloader, "ROOT_DIR", self.root),
-            patch.object(downloader, "CROP_DEC_RANGE", None),
-            patch.object(downloader, "EXCLUDE_FILE_PATTERNS", []),
             patch.object(downloader, "Observations") as mast,
             redirect_stdout(self.log),
         ):
             mast.query_criteria.return_value = found
             mast.filter_products.return_value = ["file"]
             files = downloader.download_uncal_data(
-                "T", {"proposal_id": "1", "instrument": "NIRCAM/IMAGE", "filter": band}, {})
+                "T", {"proposal_id": "1", "instrument": "NIRCAM/IMAGE", "filter": band}, {}
+            )
             asked = mast.get_product_list.call_args.args[0]
         return names(files), list(asked["filters"])
 
@@ -118,8 +122,7 @@ class PipelineGuardTests(unittest.TestCase):
         self.assertEqual(self.download("F444W"), (["wide_uncal.fits"], ["F444W"]))
 
     def test_download_pair(self):
-        self.assertEqual(self.download("F444W;F470N"),
-                         (["narrow_uncal.fits"], ["F444W;F470N"]))
+        self.assertEqual(self.download("F444W;F470N"), (["narrow_uncal.fits"], ["F444W;F470N"]))
 
     def test_download_stops_without_an_exact_match(self):
         with (
@@ -128,9 +131,11 @@ class PipelineGuardTests(unittest.TestCase):
             redirect_stdout(self.log),
         ):
             mast.query_criteria.return_value = Table(
-                {"filters": ["F444W;F470N"], "target_name": ["T"]})
+                {"filters": ["F444W;F470N"], "target_name": ["T"]}
+            )
             files = downloader.download_uncal_data(
-                "T", {"proposal_id": "1", "instrument": "NIRCAM/IMAGE", "filter": "F444W"}, {})
+                "T", {"proposal_id": "1", "instrument": "NIRCAM/IMAGE", "filter": "F444W"}, {}
+            )
             self.assertEqual(files, [])
             mast.download_products.assert_not_called()
 
@@ -143,8 +148,6 @@ class PipelineGuardTests(unittest.TestCase):
 
         with (
             patch.object(mosaic, "ROOT_DIR", self.root),
-            patch.object(mosaic, "CROP_DEC_RANGE", None),
-            patch.object(mosaic, "EXCLUDE_FILE_PATTERNS", []),
             patch.object(mosaic, "asn_from_list") as asn,
             patch.object(mosaic, "_run_forgiving_tweakreg", side_effect=tweakreg),
             patch.object(mosaic, "_custom_median_coadd") as coadd,
@@ -158,8 +161,9 @@ class PipelineGuardTests(unittest.TestCase):
         self.assertEqual(self.stage3("F444W"), (["wide_cal.fits"], ["wide_tweakreg.fits"]))
 
     def test_stage3_pair(self):
-        self.assertEqual(self.stage3("F444W;F470N"),
-                         (["narrow_cal.fits"], ["narrow_tweakreg.fits"]))
+        self.assertEqual(
+            self.stage3("F444W;F470N"), (["narrow_cal.fits"], ["narrow_tweakreg.fits"])
+        )
 
     def test_selfblur_neither_edits_nor_stacks_other_band(self):
         self.mixed("04_stage3", "_tweakreg.fits")
@@ -178,8 +182,12 @@ class PipelineGuardTests(unittest.TestCase):
     def test_every_stacking_step_uses_the_same_exclusions(self):
         folder = self.root / "T" / "F200W" / "04_stage3"
         cal = self.root / "T" / "F200W" / "03_stage2"
-        for name, target, dec in (("good", "N159", 1.0), ("south", "LHA-120-N-159S", 1.0),
-                                  ("outside", "N159", 5.0), ("bad_nrcb1", "N159", 1.0)):
+        for name, target, dec in (
+            ("good", "N159", 1.0),
+            ("south", "LHA-120-N-159S", 1.0),
+            ("outside", "N159", 5.0),
+            ("bad_nrcb1", "N159", 1.0),
+        ):
             primary = fits.PrimaryHDU()
             primary.header["FILTER"] = "F200W"
             primary.header["PUPIL"] = "CLEAR"
@@ -190,20 +198,18 @@ class PipelineGuardTests(unittest.TestCase):
                 place.mkdir(parents=True, exist_ok=True)
                 fits.HDUList([primary, sci]).writeto(place / f"{name}_{suffix}.fits")
         before = names(folder.iterdir())
+        rules = Selection(("159S",), (0.0, 2.0), (("bad", "nrcb1"),))
         with (
             patch.object(mosaic, "ROOT_DIR", self.root),
-            patch.object(mosaic, "TARGET_NAME_EXCLUDE_SUBSTRINGS", ["159S"]),
-            patch.object(mosaic, "CROP_DEC_RANGE", (0.0, 2.0)),
-            patch.object(mosaic, "EXCLUDE_FILE_PATTERNS", [("bad", "nrcb1")]),
             patch.object(mosaic, "_custom_median_coadd") as stage3,
             patch.object(destripe_selfblur, "ROOT_DIR", self.root),
             patch.object(destripe_selfblur, "_process_detector", return_value=True) as process,
             patch.object(destripe_selfblur, "_custom_median_coadd") as restack,
             redirect_stdout(self.log),
         ):
-            mosaic.run_stage_3("T", {"filter": "F200W"})
+            mosaic.run_stage_3("T", {"filter": "F200W"}, rules)
             restack.side_effect = lambda files, out, *_: fits.PrimaryHDU().writeto(out)
-            destripe_selfblur.run_selfblur_refine("T", {"filter": "F200W"})
+            destripe_selfblur.run_selfblur_refine("T", {"filter": "F200W"}, rules)
         edited = [p for call in process.call_args_list for p in call.args[0].values()]
         self.assertEqual(names(stage3.call_args.args[0]), ["good_tweakreg.fits"])
         self.assertEqual(names(restack.call_args.args[0]), ["good_tweakreg.fits"])

@@ -26,6 +26,7 @@ RL 假設 Poisson 統計，要求資料非負。但天文成品扣完背景之�
 迭代次數沒有「正確答案」：次數越多越銳利，但也越放大雜訊、在亮源周圍產生
 振鈴。預設 15 次是保守值，實際要看成品自己決定。
 """
+
 import os
 import time
 import warnings
@@ -33,23 +34,21 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
-from astropy.stats import SigmaClip, mad_std, sigma_clipped_stats
 from astropy.nddata import NDData
+from astropy.stats import SigmaClip, mad_std, sigma_clipped_stats
+from astropy.table import Table
 from photutils.background import Background2D, MedianBackground
 from photutils.detection import DAOStarFinder
 from photutils.psf import EPSFBuilder, extract_stars
 from skimage.restoration import richardson_lucy
-from astropy.table import Table
 
-try:
-    from config import (ROOT_DIR, PCA_TMP_DIR, STPSF_PYTHON, STPSF_DATA,
-                        DECONV_ITERATIONS, DECONV_PSF_SIZE, DECONV_PSF_FOV)
-except ImportError:
-    ROOT_DIR = Path(".")
-    PCA_TMP_DIR = Path("/tmp") / f"jwst_uid{os.getuid()}" / "pca"
-    STPSF_PYTHON = Path("stpsf_env/bin/python")
-    STPSF_DATA = Path("stpsf_data/stpsf-data")
-    DECONV_ITERATIONS, DECONV_PSF_SIZE, DECONV_PSF_FOV = 15, 33, 4.0
+from config import (
+    DECONV_PSF_FOV,
+    DECONV_PSF_SIZE,
+    PCA_TMP_DIR,
+    STPSF_DATA,
+    STPSF_PYTHON,
+)
 
 
 def _background(data):
@@ -77,9 +76,13 @@ def _pick_stars(data, fwhm, threshold, size, max_stars, edge, sat_frac):
 
     ny, nx = data.shape
     half = size // 2
-    keep = ((src["xcentroid"] > edge) & (src["xcentroid"] < nx - edge) &
-            (src["ycentroid"] > edge) & (src["ycentroid"] < ny - edge) &
-            (src["peak"] < peak_max))
+    keep = (
+        (src["xcentroid"] > edge)
+        & (src["xcentroid"] < nx - edge)
+        & (src["ycentroid"] > edge)
+        & (src["ycentroid"] < ny - edge)
+        & (src["peak"] < peak_max)
+    )
     src = src[keep]
     if len(src) == 0:
         raise ValueError("所有偵測到的星點不是太靠近邊界就是疑似飽和。")
@@ -103,8 +106,9 @@ def _pick_stars(data, fwhm, threshold, size, max_stars, edge, sat_frac):
     return Table({"x": chosen_x, "y": chosen_y}), len(src)
 
 
-def measure_epsf(data, fwhm=3.0, nsigma=20.0, size=31, max_stars=200,
-                 sat_frac=0.6, maxiters=8, bkg_box=64):
+def measure_epsf(
+    data, fwhm=3.0, nsigma=20.0, size=31, max_stars=200, sat_frac=0.6, maxiters=8, bkg_box=64
+):
     """
     從影像本身量出有效 PSF，回傳 (psf, 診斷資訊)。
 
@@ -112,10 +116,11 @@ def measure_epsf(data, fwhm=3.0, nsigma=20.0, size=31, max_stars=200,
     """
     med, noise = _background(data)
     threshold = med + nsigma * noise
-    size = size | 1                                  # 強制奇數，PSF 才有明確中心
+    size = size | 1  # 強制奇數，PSF 才有明確中心
 
-    stars_tbl, n_cand = _pick_stars(data, fwhm, threshold, size, max_stars,
-                                    edge=size, sat_frac=sat_frac)
+    stars_tbl, n_cand = _pick_stars(
+        data, fwhm, threshold, size, max_stars, edge=size, sat_frac=sat_frac
+    )
     print(f"    🔭 候選星點 {n_cand:,} 個，挑出 {len(stars_tbl)} 個孤立且未飽和的")
 
     # 扣的是「二維背景模型」而不是單一中位數。星團與星雲的背景本來就隨位置
@@ -123,9 +128,13 @@ def measure_epsf(data, fwhm=3.0, nsigma=20.0, size=31, max_stars=200,
     filled = np.where(np.isfinite(data), data, med)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        bkg = Background2D(filled, box_size=bkg_box, filter_size=3,
-                           sigma_clip=SigmaClip(sigma=3.0),
-                           bkg_estimator=MedianBackground())
+        bkg = Background2D(
+            filled,
+            box_size=bkg_box,
+            filter_size=3,
+            sigma_clip=SigmaClip(sigma=3.0),
+            bkg_estimator=MedianBackground(),
+        )
     clean = filled - bkg.background
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -136,7 +145,7 @@ def measure_epsf(data, fwhm=3.0, nsigma=20.0, size=31, max_stars=200,
 
     psf = np.asarray(epsf.data, dtype=np.float64)
     psf[~np.isfinite(psf)] = 0.0
-    psf[psf < 0] = 0.0                               # RL 的核心不能有負值
+    psf[psf < 0] = 0.0  # RL 的核心不能有負值
     total = psf.sum()
     if total <= 0:
         raise ValueError("建出來的 PSF 總和非正，無法使用。")
@@ -145,9 +154,15 @@ def measure_epsf(data, fwhm=3.0, nsigma=20.0, size=31, max_stars=200,
 
     wing = _wing_ratio(psf)
 
-    info = {"n_stars_used": len(fitted), "n_candidates": n_cand,
-            "background": med, "noise": noise, "psf_size": psf.shape[0],
-            "pedestal": pedestal, "wing_ratio": wing}
+    info = {
+        "n_stars_used": len(fitted),
+        "n_candidates": n_cand,
+        "background": med,
+        "noise": noise,
+        "psf_size": psf.shape[0],
+        "pedestal": pedestal,
+        "wing_ratio": wing,
+    }
     return psf, info
 
 
@@ -155,7 +170,7 @@ def _wing_ratio(psf, frac=0.75):
     """外圈平均值相對峰值的比例。這是判斷 PSF 乾不乾淨最有用的單一數字：
     真實 PSF 在切片邊緣該接近零，比值偏高代表殘留了背景或鄰星的貢獻。"""
     c = psf.shape[0] // 2
-    yy, xx = np.mgrid[:psf.shape[0], :psf.shape[1]]
+    yy, xx = np.mgrid[: psf.shape[0], : psf.shape[1]]
     outer = np.hypot(yy - c, xx - c) > frac * c
     return float(psf[outer].mean() / psf.max()) if outer.any() else 0.0
 
@@ -173,7 +188,7 @@ def _strip_pedestal(psf, frac=0.8):
     這層底的估計值。扣完把負值歸零再正規化。
     """
     c = psf.shape[0] // 2
-    yy, xx = np.mgrid[:psf.shape[0], :psf.shape[1]]
+    yy, xx = np.mgrid[: psf.shape[0], : psf.shape[1]]
     r = np.hypot(yy - c, xx - c)
     outer = r >= frac * c
     pedestal = float(np.median(psf[outer])) if outer.any() else 0.0
@@ -230,7 +245,7 @@ def deconvolve(data, psf, num_iter=15, tile=1024, pad=None, tmp_dir=None):
                 warnings.simplefilter("ignore")
                 rec = richardson_lucy(block, psf, num_iter=num_iter, clip=False)
 
-            out[y0:y1, x0:x1] = rec[y0 - ay0:y1 - ay0, x0 - ax0:x1 - ax0].astype(np.float32)
+            out[y0:y1, x0:x1] = rec[y0 - ay0 : y1 - ay0, x0 - ax0 : x1 - ax0].astype(np.float32)
             done += 1
             print(f"    [解捲積] {done}/{ntile} 塊", flush=True)
 
@@ -246,6 +261,7 @@ def deconvolve(data, psf, num_iter=15, tile=1024, pad=None, tmp_dir=None):
 def _save_report(psf, info, before, after, out_dir: Path, label: str):
     """畫出 PSF、徑向剖面、以及同一塊區域的解捲積前後對照。圖內文字用英文。"""
     import matplotlib
+
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
@@ -255,11 +271,12 @@ def _save_report(psf, info, before, after, out_dir: Path, label: str):
     shown = np.log10(np.maximum(psf, psf.max() * 1e-5))
     ax.imshow(shown, origin="lower", cmap="magma")
     ax.set_title(f"Empirical PSF  ({psf.shape[0]}x{psf.shape[0]} px, log)")
-    ax.set_xticks([]); ax.set_yticks([])
+    ax.set_xticks([])
+    ax.set_yticks([])
 
     ax = axes[0, 1]
     c = psf.shape[0] // 2
-    yy, xx = np.mgrid[:psf.shape[0], :psf.shape[1]]
+    yy, xx = np.mgrid[: psf.shape[0], : psf.shape[1]]
     r = np.hypot(yy - c, xx - c).ravel()
     ax.plot(r, psf.ravel() / psf.max(), ".", ms=2, alpha=0.5)
     ax.set_yscale("log")
@@ -273,10 +290,14 @@ def _save_report(psf, info, before, after, out_dir: Path, label: str):
     for ax, img, name in ((axes[1, 0], before, "before"), (axes[1, 1], after, "after")):
         ax.imshow(img, origin="lower", cmap="gray", vmin=lo, vmax=hi)
         ax.set_title(f"{name}  ({img.shape[1]}x{img.shape[0]} px crop)")
-        ax.set_xticks([]); ax.set_yticks([])
+        ax.set_xticks([])
+        ax.set_yticks([])
 
-    origin = (f"{info['n_stars_used']} stars, {info['n_candidates']:,} candidates"
-              if info.get("n_stars_used") else f"PSF from {info.get('source', 'file')}")
+    origin = (
+        f"{info['n_stars_used']} stars, {info['n_candidates']:,} candidates"
+        if info.get("n_stars_used")
+        else f"PSF from {info.get('source', 'file')}"
+    )
     fig.suptitle(f"{label} — {origin}, {info['num_iter']} RL iterations")
     fig.tight_layout()
     path = out_dir / "deconv_report.png"
@@ -285,10 +306,9 @@ def _save_report(psf, info, before, after, out_dir: Path, label: str):
     return path
 
 
-def make_theoretical_psf(instrument, filt, match_image, out_path,
-                         size=None, fov=None):
+def make_theoretical_psf(instrument, filt, match_image, out_path, size=None, fov=None):
     """
-    以子行程呼叫 make_psf.py 產生理論 PSF，回傳輸出路徑。
+    以子行程呼叫 `Toolkit/stpsf_models.py stamp` 產生理論 PSF，回傳輸出路徑。
 
     跨虛擬環境是刻意的：stpsf 要求 numpy<2.4.0 而管線這邊是 2.4.4，裝在一起
     會把 numpy 降級。用子行程 + FITS 檔當介面，兩邊互不干擾。
@@ -308,22 +328,37 @@ def make_theoretical_psf(instrument, filt, match_image, out_path,
     if not data.is_dir():
         raise FileNotFoundError(f"找不到 stpsf 資料目錄 {data}")
 
-    script = Path(__file__).resolve().parent.parent / "tools" / "make_psf.py"
-    cmd = [str(py), str(script), "--instrument", mapped, "--filter", str(filt),
-           "--match", str(match_image), "-o", str(out_path),
-           "--size", str(size or DECONV_PSF_SIZE),
-           "--fov", str(fov or DECONV_PSF_FOV)]
+    script = Path(__file__).resolve().parent.parent / "Toolkit" / "stpsf_models.py"
+    cmd = [
+        str(py),
+        str(script),
+        "stamp",
+        "--instrument",
+        mapped,
+        "--filter",
+        str(filt),
+        "--match",
+        str(match_image),
+        "-o",
+        str(out_path),
+        "--size",
+        str(size or DECONV_PSF_SIZE),
+        "--fov",
+        str(fov or DECONV_PSF_FOV),
+    ]
     env = dict(os.environ, STPSF_PATH=str(data))
     res = subprocess.run(cmd, env=env, capture_output=True, text=True)
     for line in res.stdout.splitlines():
         print(f"    {line}")
     if res.returncode != 0:
-        raise RuntimeError(f"make_psf.py 失敗 (exit {res.returncode}):\n{res.stderr[-800:]}")
+        raise RuntimeError(
+            f"stpsf_models.py stamp 失敗 (exit {res.returncode}):\n{res.stderr[-800:]}"
+        )
     return Path(out_path)
 
 
 def _load_psf(path):
-    """讀入外部提供的 PSF (例如 make_psf.py 用 STPSF 算出來的理論 PSF)。"""
+    """讀入外部提供的 PSF (例如 stpsf_models.py 用 STPSF 算出來的理論 PSF)。"""
     with fits.open(path) as h:
         psf = np.asarray(h[0].data, dtype=np.float64)
         hdr = h[0].header
@@ -332,17 +367,34 @@ def _load_psf(path):
     if psf.sum() <= 0:
         raise ValueError(f"{path} 的 PSF 總和非正。")
     if psf.shape[0] % 2 == 0 or psf.shape[1] % 2 == 0:
-        psf = psf[:psf.shape[0] | 1 if psf.shape[0] % 2 else psf.shape[0],
-                  :psf.shape[1] | 1 if psf.shape[1] % 2 else psf.shape[1]]
+        psf = psf[
+            : psf.shape[0] | 1 if psf.shape[0] % 2 else psf.shape[0],
+            : psf.shape[1] | 1 if psf.shape[1] % 2 else psf.shape[1],
+        ]
     psf /= psf.sum()
-    info = {"n_stars_used": 0, "n_candidates": 0, "psf_size": psf.shape[0],
-            "source": str(hdr.get("PSFSRC", "external")), "pedestal": 0.0,
-            "wing_ratio": _wing_ratio(psf)}
+    info = {
+        "n_stars_used": 0,
+        "n_candidates": 0,
+        "psf_size": psf.shape[0],
+        "source": str(hdr.get("PSFSRC", "external")),
+        "pedestal": 0.0,
+        "wing_ratio": _wing_ratio(psf),
+    }
     return psf, info, hdr
 
 
-def run_deconv(image_path, out_dir=None, num_iter=15, size=31, fwhm=3.0,
-               nsigma=20.0, max_stars=200, tile=1024, crop=400, psf_path=None):
+def run_deconv(
+    image_path,
+    out_dir=None,
+    num_iter=15,
+    size=31,
+    fwhm=3.0,
+    nsigma=20.0,
+    max_stars=200,
+    tile=1024,
+    crop=400,
+    psf_path=None,
+):
     image_path = Path(image_path)
     if not image_path.is_file():
         raise FileNotFoundError(f"找不到輸入影像 {image_path}")
@@ -354,8 +406,10 @@ def run_deconv(image_path, out_dir=None, num_iter=15, size=31, fwhm=3.0,
         ext = 0 if h[0].data is not None else 1
         data = np.asarray(h[ext].data, dtype=np.float32)
         header = h[ext].header
-    print(f"📏 影像 {data.shape[1]} x {data.shape[0]}"
-          f"（{data.size / 1e6:.0f} Mpix），NaN {int(np.isnan(data).sum()):,}")
+    print(
+        f"📏 影像 {data.shape[1]} x {data.shape[0]}"
+        f"（{data.size / 1e6:.0f} Mpix），NaN {int(np.isnan(data).sum()):,}"
+    )
 
     t0 = time.perf_counter()
     if psf_path:
@@ -363,24 +417,32 @@ def run_deconv(image_path, out_dir=None, num_iter=15, size=31, fwhm=3.0,
         psf, info, psf_hdr = _load_psf(psf_path)
         info["num_iter"] = num_iter
         fw = _psf_fwhm(psf)
-        print(f"    ✅ 來源 {info['source']}，{psf.shape[0]}x{psf.shape[0]}，"
-              f"FWHM {fw:.2f} px，外翼/峰值 {info['wing_ratio']:.2e}")
+        print(
+            f"    ✅ 來源 {info['source']}，{psf.shape[0]}x{psf.shape[0]}，"
+            f"FWHM {fw:.2f} px，外翼/峰值 {info['wing_ratio']:.2e}"
+        )
         if psf_hdr.get("PSFPIXSC"):
-            print(f"    📏 PSF 像素尺度 {psf_hdr['PSFPIXSC']:.6f} \"/px"
-                  f"（原生 {psf_hdr.get('PSFNATSC', float('nan')):.6f}）")
+            print(
+                f'    📏 PSF 像素尺度 {psf_hdr["PSFPIXSC"]:.6f} "/px'
+                f"（原生 {psf_hdr.get('PSFNATSC', float('nan')):.6f}）"
+            )
     else:
         print("\n🔬 從影像本身量測有效 PSF...")
-        psf, info = measure_epsf(data, fwhm=fwhm, nsigma=nsigma, size=size,
-                                 max_stars=max_stars)
+        psf, info = measure_epsf(data, fwhm=fwhm, nsigma=nsigma, size=size, max_stars=max_stars)
         info["num_iter"] = num_iter
         fw = _psf_fwhm(psf)
-        print(f"    ✅ PSF {psf.shape[0]}x{psf.shape[0]}，FWHM {fw:.2f} px，"
-              f"用了 {info['n_stars_used']} 顆星")
-        print(f"    📉 扣掉外圈平台 {info['pedestal']:.3e}，"
-              f"殘餘外翼/峰值 = {info['wing_ratio']:.2e}")
+        print(
+            f"    ✅ PSF {psf.shape[0]}x{psf.shape[0]}，FWHM {fw:.2f} px，"
+            f"用了 {info['n_stars_used']} 顆星"
+        )
+        print(
+            f"    📉 扣掉外圈平台 {info['pedestal']:.3e}，殘餘外翼/峰值 = {info['wing_ratio']:.2e}"
+        )
         if info["wing_ratio"] > 1e-3:
-            print("    ⚠️ 外翼仍偏高，RL 可能在星點周圍挖出方形凹陷。"
-                  "可調大 --size 或提高 --nsigma 只用更亮的星。")
+            print(
+                "    ⚠️ 外翼仍偏高，RL 可能在星點周圍挖出方形凹陷。"
+                "可調大 --size 或提高 --nsigma 只用更亮的星。"
+            )
 
     fits.writeto(out_dir / "psf_used.fits", psf.astype(np.float32), overwrite=True)
 

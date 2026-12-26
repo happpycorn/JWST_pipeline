@@ -1,5 +1,5 @@
-from pathlib import Path
 import os
+from pathlib import Path
 
 # ==========================================
 # 📂 路徑與目錄設定
@@ -13,8 +13,7 @@ import os
 # 要清理、要拿掉某個濾鏡、還是別的做法，不要自作主張改這個路徑。
 #
 # ⚠️ 目標資料夾直接放在這層 (跟 CRDS_cache、stpsf_data 並列)，不要再多包一層
-# 容器目錄。D 槽那邊的 /mnt/d/Processed_JWST_Data 需要容器是因為它在磁碟根
-# 目錄，這裡 Documents/JWST 本身就是容器了。
+# 容器目錄。
 ROOT_DIR = Path("/mnt/c/Users/happp/Documents/JWST")
 
 # 做完的目標搬到這裡，規則寫在這個資料夾的 00_LAYOUT.md：先目標，再資料來源。
@@ -108,7 +107,7 @@ STPSF_PYTHON = Path(__file__).parent / "stpsf_env" / "bin" / "python"
 STPSF_DATA = ROOT_DIR / "stpsf_data" / "stpsf-data"
 
 # Richardson-Lucy 對 PSF 與迭代次數很敏感，容易產生振鈴或不自然的尖峰，
-# 因此主管線預設不自動執行。需要時可用 scripts/run_deconv.py 個別測試。
+# 因此主管線預設不自動執行。需要時可用 `python -m core deconv` 個別測試。
 DECONV_ENABLED = False
 
 # Richardson-Lucy 的迭代次數。
@@ -207,7 +206,7 @@ QUERY_RETRY_WAIT_SEC = 30
 # ⚠️ 這組值只在 MIRI (F1000W) 上驗證過。NIRCam 短波長的星點密度高出很多，
 # 沒有實測過這組參數在那邊是不是同樣合適 —— 之後要跑 F140M/F187N/F210M/F212N
 # 時記得先確認。
-TWEAKREG_ABS_REFCAT = 'GAIADR3'
+TWEAKREG_ABS_REFCAT = "GAIADR3"
 TWEAKREG_SNR_THRESHOLD = 3.0
 TWEAKREG_MINOBJ = 5
 TWEAKREG_SEARCHRAD = 15.0
@@ -322,15 +321,11 @@ DESTRIPE_CONTAM_THRESHOLD = 0.05
 # ⚠️ 這只是部分解，殘留相關約 0.30 代表仍有星系被扣掉。緊緻目標 (球狀星團)
 # 沒有這個問題，高通對它們的代價也很小 (只損失沿 y 緩慢漂移的 1/f，而那本來
 # 就由 Stage 3 的背景配對負責)。
-DESTRIPE_HIGHPASS_ROWS = 0   # 關閉。實測 L483 F115W 全波段 A/B：高通反而在成品上引入
-                             # 明顯縱向 banding (低頻列 offset 其實在移除真實的緩慢 1/f
-                             # 漂移，濾掉它每個 amp 就殘留不同的縱向梯度，Stage 3 背景配對
-                             # 只給純量、修不掉片內縱向梯度)。逐切片 offset↔亮度相關這個
-                             # proxy 說高通好，但成品圖說 baseline 好 —— 以成品為準。
-
-# Stage 3.5 (core/skyloop.py)：一列至少要有這麼多可用像素，才拿它算 offset。
-# 不足的列用鄰列內插補回來 —— 1/f 沿 y 是連續的，內插遠比整列不修正好。
-SKYLOOP_MIN_ROW_PIX = 20
+DESTRIPE_HIGHPASS_ROWS = 0  # 關閉。實測 L483 F115W 全波段 A/B：高通反而在成品上引入
+# 明顯縱向 banding (低頻列 offset 其實在移除真實的緩慢 1/f
+# 漂移，濾掉它每個 amp 就殘留不同的縱向梯度，Stage 3 背景配對
+# 只給純量、修不掉片內縱向梯度)。逐切片 offset↔亮度相關這個
+# proxy 說高通好，但成品圖說 baseline 好 —— 以成品為準。
 
 # ============ 1/f 去條紋的標準堆疊 (L483 調查後定案，2026-09-07) ============
 # 三層，全部不吃星雲、不製造結構缺陷。完整推導見 NOTES.md。
@@ -360,45 +355,6 @@ SELFBLUR_MIN_ROW_PIX = 30
 # 壞點修復參數
 GAUSSIAN_KERNEL_STDDEV = 5
 
-# 只想保留特定 target 時的排除清單 (子字串比對，忽略大小寫)。下載階段 (拿
-# MAST 的 target_name 比對) 跟 Stage 3 (拿本地 FITS 檔頭的 TARGPROP 比對)
-# 都會套用這份清單。
-# - "OFF-FIELD"：背景校準空場，不是目標本體，一律排除。
-# - "159S"：N159 這個複合體裡分開快 5 角分的南側 (N159S) tile，跟主體不
-#   重疊，硬塞進同一張畫布會讓 Stage 3 疊合暴增到快 15000x25000 像素、
-#   直接把記憶體榨乾。先只處理主體，之後要兩塊都要再把這個拿掉即可。
-TARGET_NAME_EXCLUDE_SUBSTRINGS = ["OFF-FIELD", "159S"]
-
-# Terzan 5 專用：整個 mosaic 沿 Dec 方向其實是三塊互不相連的 dither 群，只有
-# 中間那塊蓋到星團核心，上下兩塊使用者確認不會用到、之後會直接裁掉。與其
-# 花時間跑完整段 Stage 1&2/3 才裁切，不如從曝光層級就跳過不相關的檔案——
-# 用 F115W 量過：中間帶以外的曝光佔比 F115W/F277W 各 50%、F200W/F356W 各
-# 28.6%，全部跳過不處理。範圍是拿 F115W 疊合成品的 WCS，把 block-median
-# 圖上中間那塊的像素 y 範圍 [5200,10400] 換算回 Dec 得到的。
-# 之後如果要處理別的目標，記得把這個設回 None (代表不裁切)。
-#
-# ⚠️ 這是「目標專屬」設定，換目標一定要重設。範圍不對的話不是少處理幾張，
-# 而是【每一個曝光都會被濾掉、一張圖都跑不出來】—— NGC 5134 在 Dec -21.13，
-# 整個落在 Terzan 5 那個範圍外。
-# Terzan 5 用過的值 (要回去重跑時貼回來)：(-24.80403, -24.75969)
-CROP_DEC_RANGE = None
-
-# jw05502004001 這個 visit 的 nrcb1 + nrcb3 背景擬合異常 (原始 20th 百分位
-# 貼近 0，比同區其他 visit 低了一整個量級)，Stage 3 的圖論修正給了全場最大
-# 的修正 offset (-3~-8，其他張大多 ±1~2 之間) 也沒能完全拉平，疊合成品上
-# 還留著一塊明顯比周圍亮 4 倍、雜訊高 6 倍的斑塊，而且剛好蓋到星團核心。
-# 特別查過同一個 visit 的其他 6 個偵測器 (nrca1-4、nrcb2、nrcb4)，offset
-# 都在正常範圍 (max|off|<2.2)，只有 nrcb1/nrcb3 這兩個異常——不是整個 visit
-# 壞掉，只排除這兩個偵測器，其他 6 個保留。核心區還有另外 2 個 visit 覆蓋
-# nrcb1/nrcb3 這個位置，直接排除比深究 Stage 1&2 哪裡沒擬合好更省事。
-# 每個元素是一組「檔名要同時包含這些子字串才算命中」的 pattern。
-# 詳見 NOTES.md。
-#
-# ⚠️ 同樣是「目標專屬」設定，換目標要清空。留著雖然不會誤刪別的目標的檔案
-# (觀測 ID 對不上就不會命中)，但把別人的髒資料清單帶著走沒有意義。
-# Terzan 5 用過的值：[("jw05502004001","nrcb1"), ("jw05502004001","nrcb3")]
-EXCLUDE_FILE_PATTERNS = []
-
 # 背景拉平 (equalize_backgrounds) 圖論配對參數
 # 每張切片只跟「bounding box 重疊面積最大」的前 K 個鄰居做背景比對，取代
 # 原本兩兩全配對 (O(n^2))。K 之外還會另外跑一次連通性檢查，圖不連通時
@@ -406,7 +362,7 @@ EXCLUDE_FILE_PATTERNS = []
 BG_MATCH_K_NEIGHBORS = 20
 
 # 重疊區背景差值的統計量：仿官方 jwst.skymatch 預設用的 mode (直方圖峰值)
-# 取代原本的 median。在 Terzan 5 F277W 上實測比較過 (compare_bg_stat.py)：
+# 取代原本的 median。在 Terzan 5 F277W 上實測比較過 (`python -m core compare-background`)：
 # 281 組真實重疊配對裡 279 組差異超過 0.001，最小平方解出後的自洽殘差
 # median 法 0.0956、mode 法 0.0725 (低 24%)——重疊區只要混進一點瀰漫星光，
 # median 就會被拖著偏移，mode 咬住真正的天空底噪比較準。nclip/lsig/usig/
@@ -421,11 +377,11 @@ BG_MATCH_STAT_BINWIDTH = 0.1
 # astroalign 不再預設啟用；要做診斷實驗時由命令列明確打開，且仍須通過下面
 # 的幾何 sanity checks。
 ALIGNMENT_REFINE_ENABLED = False
-ALIGNMENT_DETECT_SIGMA = 5.0          # 標準門檻 (背景之上幾個標準差)
+ALIGNMENT_DETECT_SIGMA = 5.0  # 標準門檻 (背景之上幾個標準差)
 ALIGNMENT_DETECT_SIGMA_RELAXED = 2.5  # 找不到星點時的寬容重試門檻
-ALIGNMENT_FWHM_PIX = 3.0              # DAOStarFinder 星點 FWHM 估計值 (合成 WCS 畫布像素)
-ALIGNMENT_MIN_SOURCES = 4             # 觸發 find_transform 所需最少星點數
-ALIGNMENT_MAX_CONTROL_POINTS = 200    # 找星數量上限
+ALIGNMENT_FWHM_PIX = 3.0  # DAOStarFinder 星點 FWHM 估計值 (合成 WCS 畫布像素)
+ALIGNMENT_MIN_SOURCES = 4  # 觸發 find_transform 所需最少星點數
+ALIGNMENT_MAX_CONTROL_POINTS = 200  # 找星數量上限
 
 # WCS 投影後理論上只應剩下很小的殘差。astroalign 回傳的是含旋轉/尺度的完整
 # similarity transform，不能只看 translation 欄位；程式會量變換在畫布中心與

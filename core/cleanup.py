@@ -16,14 +16,11 @@
 ⚠️ 這個模組會真的刪檔案。它只在該波段確實產出成品之後才動手，而且預設是
 dry-run，要明確傳 dry_run=False 才會執行。
 """
+
 import shutil
 from pathlib import Path
 
-try:
-    from config import ROOT_DIR, CLEANUP_KEEP_AMP_SAMPLES
-except ImportError:
-    ROOT_DIR = Path(".")
-    CLEANUP_KEEP_AMP_SAMPLES = 24
+from config import CLEANUP_KEEP_AMP_SAMPLES, ROOT_DIR
 
 
 def _size(paths) -> int:
@@ -40,8 +37,7 @@ def _gib(n: int) -> str:
     return f"{n / 2**30:.2f} GiB"
 
 
-def cleanup_band(target: str, filt: str, dry_run: bool = True,
-                 keep_samples: int = None) -> dict:
+def cleanup_band(target: str, filt: str, dry_run: bool = True, keep_samples: int = None) -> dict:
     """
     清掉一個波段的中繼檔，回傳統計。dry_run=True 時只列出不刪。
 
@@ -59,8 +55,10 @@ def cleanup_band(target: str, filt: str, dry_run: bool = True,
 
     tweakreg = list(s3.glob("*_tweakreg.fits"))
     if not tweakreg:
-        print(f"    ⏭️ {filt}: 找不到 _tweakreg.fits，保留全部中繼檔"
-              f"（背景匹配測試需要它，少了它清掉 03_stage2 就回不去了）。")
+        print(
+            f"    ⏭️ {filt}: 找不到 _tweakreg.fits，保留全部中繼檔"
+            f"（背景匹配測試需要它，少了它清掉 03_stage2 就回不去了）。"
+        )
         return {"skipped": True}
 
     victims, kept = [], []
@@ -82,9 +80,11 @@ def cleanup_band(target: str, filt: str, dry_run: bool = True,
         victims.extend(p for p in s1.rglob("*") if p.is_file() and p not in keep_set)
 
     freed = _size(victims)
-    print(f"    🧹 {filt}: {'將刪除' if dry_run else '刪除'} {len(victims)} 檔"
-          f"（{_gib(freed)}），保留 {len(kept)} 個 amp 樣本 + "
-          f"{len(tweakreg)} 個 tweakreg + {len(products)} 個成品")
+    print(
+        f"    🧹 {filt}: {'將刪除' if dry_run else '刪除'} {len(victims)} 檔"
+        f"（{_gib(freed)}），保留 {len(kept)} 個 amp 樣本 + "
+        f"{len(tweakreg)} 個 tweakreg + {len(products)} 個成品"
+    )
 
     if not dry_run:
         for p in victims:
@@ -97,5 +97,10 @@ def cleanup_band(target: str, filt: str, dry_run: bool = True,
             if d.is_dir() and not any(d.rglob("*")):
                 shutil.rmtree(d, ignore_errors=True)
 
-    return {"skipped": False, "n_deleted": len(victims), "bytes_freed": freed,
-            "n_kept_samples": len(kept), "dry_run": dry_run}
+    return {
+        "skipped": False,
+        "n_deleted": len(victims),
+        "bytes_freed": freed,
+        "n_kept_samples": len(kept),
+        "dry_run": dry_run,
+    }

@@ -1,36 +1,36 @@
+import logging
 import os
 import warnings
-import numpy as np
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
-from tqdm import tqdm
+
+import numpy as np
 from astropy.io import fits
 from astropy.stats import SigmaClip, mad_std
-from scipy.stats import norm
-from scipy.ndimage import median_filter
 from jwst import datamodels
-
 from jwst.pipeline import Detector1Pipeline, Image2Pipeline
-import logging
-from concurrent.futures import ProcessPoolExecutor, as_completed
-
 from photutils.background import Background2D, MedianBackground
+from scipy.ndimage import median_filter
+from scipy.stats import norm
+from tqdm import tqdm
 
 # 關閉 JWST pipeline 囉嗦的日誌，保持畫面乾淨
 logging.getLogger("stpipe").setLevel(logging.ERROR)
 
-try: from config import ROOT_DIR, PIPELINE_MAX_WORKERS, MAX_THREADS, DESTRIPE_EXCLUDE_PERCENTILES, MIN_VALID_BOX_FRAC, DESTRIPE_STRIPE_THRESHOLD, DESTRIPE_ROW_PERCENTILE, DESTRIPE_CONTAM_THRESHOLD, DESTRIPE_HIGHPASS_ROWS, REFPIX_ALGORITHM, DESTRIPE_STAGE1_ENABLED
-except ImportError:
-    ROOT_DIR = Path("./")
-    PIPELINE_MAX_WORKERS = 3
-    DESTRIPE_EXCLUDE_PERCENTILES = (10.0, 30.0, 50.0, 90.0)
-    MIN_VALID_BOX_FRAC = 0.3
-    DESTRIPE_STRIPE_THRESHOLD = 0.070
-    DESTRIPE_ROW_PERCENTILE = 20.0
-    DESTRIPE_CONTAM_THRESHOLD = 0.05
-    DESTRIPE_HIGHPASS_ROWS = 7
-    REFPIX_ALGORITHM = "sirs"
-    DESTRIPE_STAGE1_ENABLED = False
-    MAX_THREADS = "8"
+from config import (
+    DESTRIPE_CONTAM_THRESHOLD,
+    DESTRIPE_EXCLUDE_PERCENTILES,
+    DESTRIPE_HIGHPASS_ROWS,
+    DESTRIPE_ROW_PERCENTILE,
+    DESTRIPE_STAGE1_ENABLED,
+    DESTRIPE_STRIPE_THRESHOLD,
+    MAX_THREADS,
+    MIN_VALID_BOX_FRAC,
+    PIPELINE_MAX_WORKERS,
+    REFPIX_ALGORITHM,
+    ROOT_DIR,
+)
+
 
 def _measure_row_striping(sci_data, star_mask):
     """
@@ -85,21 +85,22 @@ def _destripe_single_amp_1f(fits_path: Path):
     條紋、夠低就整段跳過 —— 對已經乾淨的切片再修一次只會製造過扣。
     詳見 config.DESTRIPE_STRIPE_THRESHOLD。
     """
-    with fits.open(fits_path, mode='update') as hdul:
-        if hdul[0].header.get('DESTRIPE', False): return # type: ignore
+    with fits.open(fits_path, mode="update") as hdul:
+        if hdul[0].header.get("DESTRIPE", False):
+            return  # type: ignore
 
-        sci_data = hdul['SCI'].data # type: ignore
+        sci_data = hdul["SCI"].data  # type: ignore
 
         # 1. 建立點光源遮罩
         sigma_clip = SigmaClip(sigma=3.0)
-        star_mask = sigma_clip(sci_data).mask # type: ignore
+        star_mask = sigma_clip(sci_data).mask  # type: ignore
 
         # 1.5 先看 refpix 之後還剩多少條紋，夠乾淨就別再動它
         stripe = _measure_row_striping(sci_data, star_mask)
         if stripe is not None and stripe < DESTRIPE_STRIPE_THRESHOLD:
-            hdul[0].header['DESTRIPE'] = (False, 'skipped: refpix residual already low') # type: ignore
-            hdul[0].header['DSTRPMET'] = (stripe, 'residual row-striping metric (MAD)') # type: ignore
-            hdul[0].header['DSTRPEP'] = (-2, 'no Background2D fit needed (skipped)') # type: ignore
+            hdul[0].header["DESTRIPE"] = (False, "skipped: refpix residual already low")  # type: ignore
+            hdul[0].header["DSTRPMET"] = (stripe, "residual row-striping metric (MAD)")  # type: ignore
+            hdul[0].header["DSTRPEP"] = (-2, "no Background2D fit needed (skipped)")  # type: ignore
             hdul.flush()
             return
 
@@ -171,9 +172,11 @@ def _destripe_single_amp_1f(fits_path: Path):
         # 常態分佈下低百分位落在 −z·σ，把 z·σ 加回去就得到一個「應該等於中位數」
         # 的估計量。兩者的差值因此直接量到「中位數被單邊汙染往上推了多少」。
         ok = np.isfinite(row_med) & np.isfinite(row_sig) & (row_sig > 0)
-        contam = float(np.median(
-            (row_med[ok] - (row_low[ok] + z_low * row_sig[ok])) / row_sig[ok]
-        )) if ok.sum() > 10 else 0.0
+        contam = (
+            float(np.median((row_med[ok] - (row_low[ok] + z_low * row_sig[ok])) / row_sig[ok]))
+            if ok.sum() > 10
+            else 0.0
+        )
 
         # 汙染小就用中位數，汙染大才換低百分位。
         #
@@ -200,22 +203,33 @@ def _destripe_single_amp_1f(fits_path: Path):
             if valid.sum() > 10:
                 idx = np.arange(n_rows)
                 filled = np.interp(idx, idx[valid], row_offset[valid])
-                smooth = median_filter(filled, size=int(DESTRIPE_HIGHPASS_ROWS), mode='nearest')
+                smooth = median_filter(filled, size=int(DESTRIPE_HIGHPASS_ROWS), mode="nearest")
                 row_offset = np.where(valid, filled - smooth, np.nan)
 
         for row_idx in range(n_rows):
             if np.isfinite(row_offset[row_idx]):
                 sci_data[row_idx, :] -= row_offset[row_idx]
 
-        hdul[0].header['DESTRIPE'] = (True, 'Advanced 1/f destriping applied (Single Amp)') # type: ignore
-        hdul[0].header['DSTRPMET'] = (stripe if stripe is not None else -1.0,
-                                      'residual row-striping metric (normalised)') # type: ignore
-        hdul[0].header['DSTRPCON'] = (contam, 'contamination indicator (med-corrected pctile)/sigma') # type: ignore
-        hdul[0].header['DSTRPEST'] = ('pct%g' % DESTRIPE_ROW_PERCENTILE if use_low else 'median',
-                                      'row offset estimator chosen') # type: ignore
-        hdul[0].header['DSTRPHP'] = (DESTRIPE_HIGHPASS_ROWS, 'row-direction high-pass window (0=off)') # type: ignore
-        hdul[0].header['DSTRPEP'] = (used_ep, 'Background2D exclude_percentile used (-1=flat)') # type: ignore
+        hdul[0].header["DESTRIPE"] = (True, "Advanced 1/f destriping applied (Single Amp)")  # type: ignore
+        hdul[0].header["DSTRPMET"] = (
+            stripe if stripe is not None else -1.0,
+            "residual row-striping metric (normalised)",
+        )  # type: ignore
+        hdul[0].header["DSTRPCON"] = (
+            contam,
+            "contamination indicator (med-corrected pctile)/sigma",
+        )  # type: ignore
+        hdul[0].header["DSTRPEST"] = (
+            "pct%g" % DESTRIPE_ROW_PERCENTILE if use_low else "median",
+            "row offset estimator chosen",
+        )  # type: ignore
+        hdul[0].header["DSTRPHP"] = (
+            DESTRIPE_HIGHPASS_ROWS,
+            "row-direction high-pass window (0=off)",
+        )  # type: ignore
+        hdul[0].header["DSTRPEP"] = (used_ep, "Background2D exclude_percentile used (-1=flat)")  # type: ignore
         hdul.flush()
+
 
 def _split_rate_into_amps(rate_path: Path) -> list[Path]:
     """
@@ -224,55 +238,58 @@ def _split_rate_into_amps(rate_path: Path) -> list[Path]:
     """
     with datamodels.open(str(rate_path)) as model:
         instrument = model.meta.instrument.name.upper()
-        
+
         # 未切塊的影像也必須遵守開關，避免在整個 MIRI 星系場逐列扣掉天體。
-        if instrument != 'NIRCAM':
+        if instrument != "NIRCAM":
             if DESTRIPE_STAGE1_ENABLED:
                 _destripe_single_amp_1f(rate_path)
             return [rate_path]
-            
+
         width = model.data.shape[1]
         num_amps = 4
         amp_width = width // num_amps
-        
+
         split_paths = []
         for i in range(num_amps):
             start = i * amp_width
             end = (i + 1) * amp_width
-            
+
             # 複製獨立的 Model 容器
             slice_model = model.copy()
-            
+
             # 實體切割所有關鍵陣列
             slice_model.data = model.data[:, start:end]
             slice_model.err = model.err[:, start:end]
             slice_model.dq = model.dq[:, start:end]
-            
+
             # 如果有變異數陣列，也必須一起切
-            if hasattr(slice_model, 'var_poisson') and slice_model.var_poisson is not None:
+            if hasattr(slice_model, "var_poisson") and slice_model.var_poisson is not None:
                 slice_model.var_poisson = slice_model.var_poisson[:, start:end]
-            if hasattr(slice_model, 'var_rnoise') and slice_model.var_rnoise is not None:
+            if hasattr(slice_model, "var_rnoise") and slice_model.var_rnoise is not None:
                 slice_model.var_rnoise = slice_model.var_rnoise[:, start:end]
-            
+
             # 🌟 核心關鍵：修改 Subarray 位置，JWST 座標是 1-indexed
-            original_xstart = model.meta.subarray.xstart if model.meta.subarray.xstart is not None else 1
+            original_xstart = (
+                model.meta.subarray.xstart if model.meta.subarray.xstart is not None else 1
+            )
             slice_model.meta.subarray.xstart = original_xstart + start
             slice_model.meta.subarray.xsize = amp_width
-            
+
             # 儲存切片檔案
             new_name = rate_path.name.replace("_rate.fits", f"_amp{i}_rate.fits")
             new_path = rate_path.parent / new_name
             slice_model.save(str(new_path))
-            
+
             # 🌟 舊的 Stage-1 逐列 1/f 除噪 (image1overf 手工版，對延展發射會過扣)。
             # 標準流程已改由 Stage 3.5 self-blur 取代，預設關閉。詳見
             # config.DESTRIPE_STAGE1_ENABLED 與 NOTES.md。
             if DESTRIPE_STAGE1_ENABLED:
                 _destripe_single_amp_1f(new_path)
-            
+
             split_paths.append(new_path)
-            
+
     return split_paths
+
 
 def _init_worker():
     """
@@ -311,12 +328,12 @@ def _process_single_exposure(f_path: str, s1_dir: str, s2_dir: str) -> str:
     # --- Stage 1: Detector Processing ---
     if not rate_path.exists():
         pipe1 = Detector1Pipeline()
-        pipe1.output_dir = str(s1_dir) # type: ignore
+        pipe1.output_dir = str(s1_dir)  # type: ignore
         pipe1.save_results = True
-        pipe1.jump.maximum_cores = 'none' # type: ignore
+        pipe1.jump.maximum_cores = "none"  # type: ignore
         # refpix 用 SIRS 而非預設 median：只碰參考像素、不吃星雲，在源頭多扣
         # ~26% 的殘留 1/f。詳見 config.REFPIX_ALGORITHM 與 NOTES.md。
-        pipe1.refpix.refpix_algorithm = REFPIX_ALGORITHM # type: ignore
+        pipe1.refpix.refpix_algorithm = REFPIX_ALGORITHM  # type: ignore
         pipe1.run(f_path)
 
     # --- 🔪 攔截點：實體切塊與各自 1/f 除噪 ---
@@ -325,9 +342,9 @@ def _process_single_exposure(f_path: str, s1_dir: str, s2_dir: str) -> str:
     # --- Stage 2: 獨立送入 Image Processing ---
     for amp_rate in amp_rate_paths:
         pipe2 = Image2Pipeline()
-        pipe2.output_dir = str(s2_dir) # type: ignore
+        pipe2.output_dir = str(s2_dir)  # type: ignore
         pipe2.save_results = True
-        pipe2.run(str(amp_rate)) # type: ignore
+        pipe2.run(str(amp_rate))  # type: ignore
 
     return f"✅ {filename} 完成"
 
@@ -351,7 +368,7 @@ def run_stages_1_and_2(target: str, task: dict, uncal_files: list):
     # (兩次重跑都精準卡在 24 = 3×8 這個任務數，process 存活但幾乎不吃 CPU，
     # 掛了將近 10 小時)。懷疑是 CRDS 或 _init_worker 設的執行緒環境變數在
     # worker 重生時沒有乾淨地重新初始化。移除，寧可接受原本的記憶體風險
-    # (配合 config.CROP_DEC_RANGE 已經先把檔案數砍掉快 30%，加上人工盯著)，
+    # (配合 core/selection.py 的 dec_range 已經先把檔案數砍掉快 30%，加上人工盯著)，
     # 也不要在不知情的情況下卡死。要重新處理這個問題，得用手動分批重建
     # ProcessPoolExecutor 的方式，不要再用這個 stdlib 參數。
     with ProcessPoolExecutor(max_workers=n_workers, initializer=_init_worker) as executor:
@@ -375,10 +392,10 @@ def run_stages_1_and_2(target: str, task: dict, uncal_files: list):
     # 一定要彙總：先前每個檔案失敗只印一行、沒有任何統計，結果 100% 失敗時
     # 這個函式仍然正常返回，呼叫端照樣印「✅ 波段完成」，直到 Stage 3 找不到
     # 任何 cal 檔才發現不對。
-    print(f"    📊 Stage 1&2 統計：成功 {n_ok} / 失敗 {len(failures)}"
-          f" (共 {len(uncal_files)})")
+    print(f"    📊 Stage 1&2 統計：成功 {n_ok} / 失敗 {len(failures)} (共 {len(uncal_files)})")
     if failures:
         from collections import Counter
+
         for msg, cnt in Counter(m.split("(")[0][:110] for _, m in failures).most_common(3):
             print(f"       ×{cnt}  {msg}")
     return n_ok, len(failures)

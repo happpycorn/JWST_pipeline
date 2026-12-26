@@ -7,10 +7,15 @@ import numpy as np
 import tifffile
 from astropy.io import fits
 
+from core.selection import Selection
 from Toolkit import export, starfield
 from Toolkit.unmix import Model
 
 FOLDER = "N159/JWST/Proposal 5114"
+
+# N159S lies five arcminutes south of the main tile and does not overlap it. One canvas
+# for both would exceed the memory. Blank background fields are always dropped.
+SELECTION = Selection(exclude_targets=("OFF-FIELD", "159S"))
 
 SPECTRUM = Model(
     bands={
