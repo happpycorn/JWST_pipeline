@@ -106,3 +106,7 @@ jwst_env/bin/python -m scripts.ic2163_full render "$in/bands" "$in/components" "
 ```
 
 `--keep` returns the grain that denoising removed and `--soft` lowers grain in dark areas with a plain Gaussian. `--fade` and `--wisp` control the outer starlight and faint dust. `--dim` darkens the whole picture.
+
+## L483 in the N159 order
+
+The [L483 record](../Experience/Projects/l483/README.md#commands) lists the full command chain from Stage 3 mosaics to the final picture. `scripts/l483_tone.py` reads any setting from a JSON file with `--settings` and repeats only the tone steps with `--components`.

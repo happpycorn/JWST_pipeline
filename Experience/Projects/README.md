@@ -8,7 +8,7 @@ Paths in backticks below are on the external observation disk, relative to `ROOT
 |---|---|---|
 | IC 2163 + NGC 2207 | [Project record](ic2163-ngc2207/README.md), [wallpaper command](../../Toolkit/color.md#ic-2163-wallpaper) | In the shadows, show measured light with grain that matches the exposure. See [dark areas](../Topics/shadows.md). |
 | [N159 / Proposal 5114](#n159) | [Version 55 guide](../../N159.md) | Keep star removal, per-band restoration and display stars separate. |
-| [L483](#l483) | [Six-band model](../../scripts/run_l483_rgb_narrow.py) | Smooth emission can bias a row estimator even when its statistics look clean. |
+| [L483](#l483) | [Version 11 in the N159 order](l483/README.md), [six-band model](../../scripts/run_l483_rgb_narrow.py) | Check PUPIL as well as FILTER: the old F444W mosaic contains F470N exposures. |
 | [NGC 5134](#ngc-5134) | [Pseudo-RGB projection](../../scripts/run_ngc5134_rgb.py) | A high-background band can be useful as its own layer. |
 | [Terzan 5 and NGC 6528](#crowded-fields) | [Crowded-field history](../Topics/background.md#crowded-fields-and-galaxies) | Inspect how many usable boxes and overlap constraints support a fit. |
 | [SN 2025wny](#sn-2025wny) | Local LRGB inputs and diagrams | Check the reorganized data tree before trying to replay a run. |
@@ -29,6 +29,8 @@ The local `00_N159_Guide/功能索引.html` links the versions. Its `55/N159_rec
 
 ## L483
 
+Start from [version 11](l483/README.md), the final picture. It replaces the mixed F444W mosaic behind the layers described below.
+
 Inspect [the row subtraction trials](../Topics/background.md#destriping-trials-on-l483) before changing self-blur. The six filters are F115W, F187N, F200W, F335M, F444W and F470N. F187N retained large rectangles. For display use the three continuum layers in `L483/06_NMF/`. Its `model_report.txt` records a 4493 × 4241 working crop. `06_NMF_with_stars/` is a useful control. See [fixed projection](../../Toolkit/separation.md) and [RGB assembly](../../Toolkit/color.md).
 
 A [small saved comparison](l483-f187n-overlap.json) uses the six central slices of 96 in `L483/F187N/04_stage3/`. Ten common overlaps yielded graph residual RMS 0.05236 for the clipped median and 0.03081 for the mode. This checks the comparison tool on real pixels. It does not establish full-field flatness. To repeat on the same inventory, set `D` to the L483 directory.
@@ -48,4 +50,4 @@ Terzan 5's earlier storage and exclusions are historical. See [config.py](../../
 
 ## SN 2025wny
 
-The local `SN 2025wny/` tree contains `SN2025wny_MethodA_LRGB_V2.fits`, its PNG and a poster. Look in `01_Final_Inputs/` for the separate deep L and per-telescope RGB layers, `02_Diagrams/` for comparison and band maps, `03_Raw_Data/` for archived F115W, F150W and F277W runs, and `04_Archive_Iterations/` for drafts. The older manifest paths can predate the move. This is a file inventory. There is no verified end-to-end Method A replay in this checkout.
+The local `SN 2025wny/` tree contains `SN2025wny_MethodA_LRGB_V2.fits`, its PNG and a poster. Look in `01_Final_Inputs/` for the separate deep L and per-telescope RGB layers, `02_Diagrams/` for comparison and band maps, `03_Raw_Data/` for archived F115W, F150W and F277W runs, and `04_Archive_Iterations/` for drafts. A verified copy, split by telescope, has been in `/mnt/d/Astronomy/SN2025wny/` since 2026-12-26. Use that one. The older manifest paths can predate the move. This is a file inventory. There is no verified end-to-end Method A replay in this checkout.
